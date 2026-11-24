@@ -103,39 +103,67 @@ The destination must use **OAuth2ClientCredentials** authentication with `client
 
 ## Credential Rotation
 
-BTP rotates AI Core service binding credentials automatically. The SDK
-handles this transparently — no pod restart required.
+BTP rotates AI Core service binding credentials automatically. The SDK handles
+this transparently — **no pod restart and no extra code required beyond
+`set_aicore_config()`**.
 
-### Reactive reload (completion wrapper)
+### Automatic self-heal (default)
 
-`sap_cloud_sdk.aicore.completion` / `acompletion` catch `AuthenticationError`
-(HTTP 401), reload credentials via `set_aicore_config()`, and retry the call
-once. The caller never sees the error.
+When you call `set_aicore_config()` in direct or destination mode, the SDK
+installs a rotating hook on the LiteLLM SAP provider's token-creator factory.
+On the next request after a rotation, the token creator re-reads the mounted
+secret and mints with the new `client_secret` — so even a model, graph, or
+agent object that was **already built** keeps working across rotations without
+being recreated.
+
+```python
+from sap_cloud_sdk.aicore import set_aicore_config
+
+set_aicore_config()  # that's it — rotation is handled automatically
+```
+
+Why this works where an env reload alone does not: the LiteLLM SAP config
+captures its token creator once per instance and never re-reads the environment
+afterwards. Reloading `os.environ` therefore cannot heal a model that is already
+built; returning a *rotating* token creator from the factory does.
+
+**Coverage:** litellm, pydantic-ai, LangChain (`ChatLiteLLM`) and LangGraph —
+they all route through the same SAP provider, so the single hook covers them.
+
+**Requirements and limits:**
+
+- The new secret must be **readable in-process** — a projected secret volume
+  (atomic symlink swap) or a refreshed env var. `subPath` mounts and env-only
+  deployments are not updatable in place and still need a restart.
+- Covers **client-secret rotation of the same binding**. `base_url` /
+  `resource_group` are treated as stable; switching to a different destination
+  is a reconfiguration, not a rotation.
+- Calls that pass an explicit `service_key` or explicit credential overrides
+  (or set `AICORE_SERVICE_KEY` / `litellm.sap_service_key`) are left untouched —
+  the SDK only manages its own credential path.
+- Transparent-TLS / certificate auth (no `client_secret`) is left to the
+  provider's own handling.
+
+### Optional backstops
+
+These remain available for callers that bypass the SAP provider token path
+(e.g. custom HTTP clients). Most agents no longer need them.
+
+**Reactive reload (completion wrapper).** `sap_cloud_sdk.aicore.completion` /
+`acompletion` catch a stale-credential rejection — `AuthenticationError` *and*
+the nested `APIConnectionError`/`invalid_client` seen in production — reload via
+`set_aicore_config()`, and retry once.
 
 ```python
 from sap_cloud_sdk.aicore import completion, set_aicore_config
 
 set_aicore_config()
-
-# 401s are retried transparently — no extra code needed
 response = completion(model="sap/anthropic--claude-4.5-sonnet", messages=[...])
 ```
 
-### Proactive reload (recommended for all agents)
-
-`watch_aicore_config()` starts a daemon thread that polls the mounted secret
-directory every 60 seconds. When the directory mtime changes (Kubernetes
-performs an atomic symlink swap on rotation), it calls `set_aicore_config()`
-before the cached OAuth token expires — so agents never see a 401 at all.
-
-```python
-from sap_cloud_sdk.aicore import set_aicore_config, watch_aicore_config
-
-set_aicore_config()  # load credentials at startup
-watch_aicore_config()  # proactive reload on secret rotation
-```
-
-To stop the watcher cleanly at shutdown, pass a `stop_event` (alternative form — pick one):
+**Proactive watcher.** `watch_aicore_config()` starts a daemon thread that polls
+the mounted secret directory and reloads on mtime change — refreshing env before
+the cached OAuth token expires. Pass a `stop_event` to stop it cleanly.
 
 ```python
 import threading
@@ -147,38 +175,20 @@ watch_aicore_config(stop_event=_stop)
 # at shutdown: _stop.set()
 ```
 
-### LangGraph / ChatLiteLLM agents
-
-`ChatLiteLLM` (used in LangGraph agent templates) calls `litellm.completion`
-directly, bypassing the SDK's reactive handler. Two options:
-
-**Option A — proactive watcher only (recommended, one line):**
-
-```python
-from sap_cloud_sdk.aicore import set_aicore_config, watch_aicore_config
-
-set_aicore_config()
-watch_aicore_config()  # ADD THIS — no other changes needed
-```
-
-**Option B — also add reactive reload for ChatLiteLLM:**
+**Global litellm patch.** `patch_litellm_for_credential_rotation()` wraps
+`litellm.completion` / `acompletion` for every caller in the process. Note that,
+unlike the automatic hook, a reload+retry here cannot heal a config instance
+that already captured its token creator. Idempotent; call once at startup.
 
 ```python
 from sap_cloud_sdk.aicore import (
     set_aicore_config,
     patch_litellm_for_credential_rotation,
-    watch_aicore_config,
 )
 
 set_aicore_config()
-patch_litellm_for_credential_rotation()  # patches litellm.completion globally
-watch_aicore_config()
+patch_litellm_for_credential_rotation()
 ```
-
-`patch_litellm_for_credential_rotation()` wraps `litellm.completion` /
-`litellm.acompletion` globally so every caller in the process — including
-`ChatLiteLLM` — gets transparent 401 reload. Idempotent; call it once at
-startup.
 
 ---
 

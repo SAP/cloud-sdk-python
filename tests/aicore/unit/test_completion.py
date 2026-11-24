@@ -267,7 +267,7 @@ class TestCompletionReactiveReload:
             result = completion(model="sap/x", messages=[])
 
         assert result is sentinel
-        mock_reload.assert_called_once_with()
+        mock_reload.assert_called_once_with(instance_name="aicore-instance")
 
     def test_auth_error_retry_also_fails_propagates(self):
         """If the retry also raises AuthenticationError, it propagates to the caller."""
@@ -598,7 +598,7 @@ class TestACompletionReactiveReload:
             result = asyncio.run(acompletion(model="sap/x", messages=[]))
 
         assert result is sentinel
-        mock_reload.assert_called_once_with()
+        mock_reload.assert_called_once_with(instance_name="aicore-instance")
 
     def test_auth_error_retry_also_fails_propagates(self):
         auth_err = litellm.AuthenticationError(
@@ -700,4 +700,128 @@ class TestFilteringReadinessGuard:
             side_effect=fake_acompletion,
         ):
             with pytest.raises(ContentFilteringNotConfiguredError):
+                asyncio.run(acompletion(model="sap/x", messages=[]))
+
+
+def _stale_credential_error() -> Exception:
+    return litellm.APIConnectionError(
+        message='Token request failed: {"error":"invalid_client"}',
+        llm_provider="sap",
+        model="sap/x",
+    )
+
+
+class TestStaleCredentialApiConnectionError:
+    """A rotated secret surfaces as a nested APIConnectionError(invalid_client)."""
+
+    def test_completion_stale_credential_reloads_and_retries(self):
+        sentinel = object()
+        call_returns = [_stale_credential_error(), sentinel]
+
+        def fake_completion(*args, **kwargs):
+            result = call_returns.pop(0)
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+        with (
+            patch(
+                "sap_cloud_sdk.aicore.completion.litellm.completion",
+                side_effect=fake_completion,
+            ),
+            patch("sap_cloud_sdk.aicore.set_aicore_config") as mock_reload,
+        ):
+            result = completion(model="sap/x", messages=[])
+
+        assert result is sentinel
+        mock_reload.assert_called_once_with(instance_name="aicore-instance")
+
+    def test_acompletion_stale_credential_reloads_and_retries(self):
+        sentinel = object()
+        call_returns = [_stale_credential_error(), sentinel]
+
+        async def fake_acompletion(*args, **kwargs):
+            result = call_returns.pop(0)
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+        with (
+            patch(
+                "sap_cloud_sdk.aicore.completion.litellm.acompletion",
+                side_effect=fake_acompletion,
+            ),
+            patch("sap_cloud_sdk.aicore.set_aicore_config") as mock_reload,
+        ):
+            result = asyncio.run(acompletion(model="sap/x", messages=[]))
+
+        assert result is sentinel
+        mock_reload.assert_called_once_with(instance_name="aicore-instance")
+
+    def test_completion_unrelated_api_connection_error_does_not_reload(self):
+        err = litellm.APIConnectionError(
+            message="connection reset by peer", llm_provider="sap", model="sap/x"
+        )
+        with (
+            patch(
+                "sap_cloud_sdk.aicore.completion.litellm.completion", side_effect=err
+            ),
+            patch("sap_cloud_sdk.aicore.set_aicore_config") as mock_reload,
+        ):
+            with pytest.raises(litellm.APIConnectionError):
+                completion(model="sap/x", messages=[])
+
+        mock_reload.assert_not_called()
+
+    def test_completion_stale_credential_retry_failure_propagates(self):
+        with (
+            patch(
+                "sap_cloud_sdk.aicore.completion.litellm.completion",
+                side_effect=[_stale_credential_error(), _stale_credential_error()],
+            ),
+            patch("sap_cloud_sdk.aicore.set_aicore_config"),
+        ):
+            with pytest.raises(litellm.APIConnectionError):
+                completion(model="sap/x", messages=[])
+
+    def test_completion_reload_keeps_custom_instance_name(self):
+        from sap_cloud_sdk.aicore import _rotation
+
+        _rotation.set_configured_instance_name("custom-xyz")
+        sentinel = object()
+        with (
+            patch(
+                "sap_cloud_sdk.aicore.completion.litellm.completion",
+                side_effect=[_stale_credential_error(), sentinel],
+            ),
+            patch("sap_cloud_sdk.aicore.set_aicore_config") as mock_reload,
+        ):
+            completion(model="sap/x", messages=[])
+
+        mock_reload.assert_called_once_with(instance_name="custom-xyz")
+
+    def test_acompletion_unrelated_api_connection_error_does_not_reload(self):
+        err = litellm.APIConnectionError(
+            message="connection reset by peer", llm_provider="sap", model="sap/x"
+        )
+        with (
+            patch(
+                "sap_cloud_sdk.aicore.completion.litellm.acompletion", side_effect=err
+            ),
+            patch("sap_cloud_sdk.aicore.set_aicore_config") as mock_reload,
+        ):
+            with pytest.raises(litellm.APIConnectionError):
+                asyncio.run(acompletion(model="sap/x", messages=[]))
+
+        mock_reload.assert_not_called()
+
+    def test_acompletion_stale_credential_retry_failure_propagates(self):
+        with (
+            patch(
+                "sap_cloud_sdk.aicore.completion.litellm.acompletion",
+                side_effect=[_stale_credential_error(), _stale_credential_error()],
+            ),
+            patch("sap_cloud_sdk.aicore.set_aicore_config"),
+        ):
+            with pytest.raises(litellm.APIConnectionError):
                 asyncio.run(acompletion(model="sap/x", messages=[]))

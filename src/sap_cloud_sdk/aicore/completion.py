@@ -78,6 +78,7 @@ from .filtering import _patch as _filtering_patch
 from .filtering._patch import _parse_output_filter_stream_error
 from .filtering.config import load_strict_from_env
 from .filtering.exceptions import ContentFilteringNotConfiguredError
+from ._rotation import _is_auth_failure
 
 logger = logging.getLogger(__name__)
 
@@ -89,8 +90,12 @@ def _reload_reactive() -> None:
     # Local import avoids circular dep: completion ← __init__ ← completion
     from sap_cloud_sdk.aicore import set_aicore_config
 
+    from ._rotation import get_configured_instance_name
+
     logger.info("AI Core credentials reloading after authentication failure")
-    set_aicore_config()
+    # Keep the configured instance name; a bare set_aicore_config() would fall
+    # back to the default instance and drop a custom one.
+    set_aicore_config(instance_name=get_configured_instance_name())
 
 
 def _maybe_translate_filter_error(exc: BaseException) -> BaseException:
@@ -188,8 +193,10 @@ def completion(*args: Any, **kwargs: Any) -> Any:
     """Wrapper around :func:`litellm.completion` that normalises filter errors
     and handles credential rotation transparently.
 
-    On ``AuthenticationError`` (e.g. rotated client_secret or mTLS cert),
-    reloads credentials from the mounted secret volume and retries once.
+    On ``AuthenticationError``, or on an ``APIConnectionError`` whose cause
+    chain carries ``invalid_client`` / ``Bad credentials`` (e.g. rotated
+    client_secret or mTLS cert), reloads credentials from the mounted secret
+    volume and retries once.
 
     When output filtering is active and ``stream=True``, wraps the returned
     iterator so that in-stream output-filter rejections surface as
@@ -207,10 +214,16 @@ def completion(*args: Any, **kwargs: Any) -> Any:
         _reload_reactive()
         result = litellm.completion(*args, **kwargs)
     except Exception as exc:
-        translated = _maybe_translate_filter_error(exc)
-        if translated is exc:
-            raise
-        raise translated from exc
+        # A rotated secret surfaces as invalid_client nested in an
+        # APIConnectionError; retry once only for that signature.
+        stale = isinstance(exc, litellm.APIConnectionError) and _is_auth_failure(exc)
+        if not stale:
+            translated = _maybe_translate_filter_error(exc)
+            if translated is exc:
+                raise
+            raise translated from exc
+        _reload_reactive()
+        result = litellm.completion(*args, **kwargs)
 
     if is_streaming and _output_filtering_active():
         return _FilteringStreamWrapper(result)
@@ -232,10 +245,16 @@ async def acompletion(*args: Any, **kwargs: Any) -> Any:
         _reload_reactive()
         result = await litellm.acompletion(*args, **kwargs)
     except Exception as exc:
-        translated = _maybe_translate_filter_error(exc)
-        if translated is exc:
-            raise
-        raise translated from exc
+        # A rotated secret surfaces as invalid_client nested in an
+        # APIConnectionError; retry once only for that signature.
+        stale = isinstance(exc, litellm.APIConnectionError) and _is_auth_failure(exc)
+        if not stale:
+            translated = _maybe_translate_filter_error(exc)
+            if translated is exc:
+                raise
+            raise translated from exc
+        _reload_reactive()
+        result = await litellm.acompletion(*args, **kwargs)
 
     if is_streaming and _output_filtering_active():
         return _AsyncFilteringStreamWrapper(result)

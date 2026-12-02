@@ -8,6 +8,7 @@ from sap_cloud_sdk.destination import Destination
 
 import pytest
 
+from sap_cloud_sdk.agentgateway._compat import mcp_read_timeout
 from sap_cloud_sdk.agentgateway._fragments import (
     LABEL_KEY,
     FragmentLabel,
@@ -1173,14 +1174,73 @@ class TestCallMcpToolLob:
             )
 
             assert result == "Tool result"
+            expected_read_timeout = mcp_read_timeout(60.0)
+            assert mock_session.call_args.kwargs["read_timeout_seconds"] == expected_read_timeout
             mock_session_instance.call_tool.assert_called_once_with(
-                "test-tool", {"param1": "value1"}
+                "test-tool",
+                {"param1": "value1"},
+                read_timeout_seconds=expected_read_timeout,
             )
 
             # Verify the Authorization header uses Bearer + raw token
             mock_http.assert_called_once()
             call_kwargs = mock_http.call_args.kwargs
             assert call_kwargs["headers"]["Authorization"] == "Bearer user-auth-token"
+            assert call_kwargs["timeout"] == 60.0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("custom_timeout", [15.0, 180.0])
+    async def test_forwards_custom_timeout_to_http_client_and_mcp_session(
+        self, custom_timeout
+    ):
+        """Custom timeout (< 60s and > 60s) is forwarded to both httpx and MCP ClientSession."""
+        tool = MCPTool(
+            name="test-tool",
+            server_name="test-server",
+            description="Test tool",
+            input_schema={},
+            url="https://example.com/mcp",
+            fragment_name="test-fragment",
+        )
+
+        mock_result = MagicMock()
+        mock_result.content = [MagicMock(text="ok")]
+        mock_result.is_error = False
+
+        with (
+            patch("sap_cloud_sdk.agentgateway._lob.httpx.AsyncClient") as mock_http,
+            patch(
+                "sap_cloud_sdk.agentgateway._lob.streamable_http_client"
+            ) as mock_stream,
+            patch("sap_cloud_sdk.agentgateway._lob.ClientSession") as mock_session,
+        ):
+            mock_http.return_value.__aenter__.return_value = AsyncMock()
+            mock_stream.return_value.__aenter__.return_value = (
+                AsyncMock(),
+                AsyncMock(),
+                None,
+            )
+            mock_session_instance = AsyncMock()
+            mock_session_instance.initialize = AsyncMock()
+            mock_session_instance.call_tool = AsyncMock(return_value=mock_result)
+            mock_session.return_value.__aenter__.return_value = mock_session_instance
+
+            result = await call_mcp_tool_lob(
+                tool, "user-auth-token", custom_timeout, "https://example.com"
+            )
+
+            assert result == "ok"
+            expected_read_timeout = mcp_read_timeout(custom_timeout)
+            assert mock_http.call_args.kwargs["timeout"] == custom_timeout
+            assert (
+                mock_session.call_args.kwargs["read_timeout_seconds"]
+                == expected_read_timeout
+            )
+            mock_session_instance.call_tool.assert_called_once_with(
+                "test-tool",
+                {},
+                read_timeout_seconds=expected_read_timeout,
+            )
 
     @pytest.mark.asyncio
     async def test_returns_empty_string_when_no_content(self):

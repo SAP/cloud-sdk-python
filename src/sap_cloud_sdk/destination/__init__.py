@@ -52,7 +52,10 @@ from sap_cloud_sdk.destination.config import (
     _make_config_factory,
 )
 from sap_cloud_sdk.core.protocol.http import HttpClient, XsuaaAuthProvider
-from sap_cloud_sdk.destination._destination_http_client import DestinationHttpClient
+from sap_cloud_sdk.destination._destination_http_client import (
+    DestinationHttpClient,
+    RedirectMode,
+)
 from sap_cloud_sdk.destination.client import DestinationClient
 from sap_cloud_sdk.destination.fragment_client import FragmentClient
 from sap_cloud_sdk.destination.certificate_client import CertificateClient
@@ -84,12 +87,12 @@ def _build_destination_http(
     instance: Optional[str], config: Optional[DestinationConfig]
 ) -> HttpClient:
     if config is not None:
-        auth = XsuaaAuthProvider(lambda: config)
+        auth = XsuaaAuthProvider(lambda: config, module=Module.DESTINATION)
         binding = config
     else:
         factory = _make_config_factory(instance or _DEFAULT_INSTANCE)
         binding = factory()
-        auth = XsuaaAuthProvider(factory)
+        auth = XsuaaAuthProvider(factory, module=Module.DESTINATION)
     base_url = f"{binding.url.rstrip('/')}/destination-configuration"
     return HttpClient(base_url, auth)
 
@@ -260,6 +263,7 @@ __all__ = [
     "LocalDevFragmentClient",
     "LocalDevCertificateClient",
     "DestinationHttpClient",
+    "RedirectMode",
     # Exceptions
     "DestinationError",
     "ClientCreationError",

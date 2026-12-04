@@ -139,6 +139,14 @@ class Operation(str, Enum):
     ADMS_CONFIG_GET_APP_TENANT = "config_get_app_tenant"
     ADMS_CONFIG_DELETE_APP_TENANT = "config_delete_app_tenant"
 
+    # CBC Operations
+    CBC_GET_CONSUMPTION_VERSIONS = "get_consumption_versions"
+    CBC_GET_CONFIGURATION = "get_configuration"
+    CBC_GET_ENTITY_DATA = "get_entity_data"
+    CBC_GET_FEATURE_STATUSES = "get_feature_statuses"
+    CBC_GET_FEATURE_STATUS = "get_feature_status"
+    CBC_HANDLE_EVENT = "handle_event"
+
     # Bootstrap Operations
     BOOTSTRAP = "bootstrap"
 
@@ -196,6 +204,7 @@ class Operation(str, Enum):
     AGENTGATEWAY_GET_USER_AUTH = "get_user_auth"
     AGENTGATEWAY_LIST_AGENT_CARDS = "list_agent_cards"
     AGENTGATEWAY_GET_IAS_CLIENT_ID = "get_ias_client_id"
+    AGENTGATEWAY_LIST_ACTIVE_INTEGRATIONS = "list_active_integrations"
 
     # DPI NG Consent Operations
     DPI_NG_CONSENT_CREATE_CLIENT = "consent_create_client"

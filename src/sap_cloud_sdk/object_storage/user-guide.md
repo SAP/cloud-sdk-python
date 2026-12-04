@@ -248,14 +248,11 @@ client.delete_object("non-existent.txt")
 
 ## Multi-tenancy
 
-- **Supported:** No (Object Storage does not enforce tenant isolation)
-- **Authentication:** Other — provider credentials from a service binding or config
-- **How to use:** Object Store uses static access-key or provider service
-  credentials. Each service binding is scoped to one storage container or bucket.
-  Applications must provision and select isolated storage and credentials for
-  their tenants; object key prefixes alone do not enforce isolation.
+- **Supported:** No (Object Store is not multi-tenant aware)
+- **Authentication:** N/A
+- **How to use:** Multi-tenancy is not supported by this service. Object Store uses static provider credentials. Each service binding is scoped to a single dedicated bucket or container. To serve multiple tenants, provision a separate service instance per tenant.
 - **Further reading:**
-  [SAP Object Store Service — SAP Help Portal](https://help.sap.com/docs/object-store)
+  - [SAP Object Store Service — SAP Help Portal](https://help.sap.com/docs/object-store)
 
 ## Error Handling
 

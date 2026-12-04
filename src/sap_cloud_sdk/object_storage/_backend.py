@@ -1,9 +1,4 @@
-"""Private provider contract for the rotation-aware object storage facade.
-
-Backends wrap provider SDK operations only. Public validation, metrics, retry,
-rotation and exception mapping belong to ObjectStoreClient. Future optional
-capabilities must use that executor, and uploads must use its shared put path.
-"""
+"""Private provider contract for the rotation-aware object storage facade."""
 
 from enum import Enum, auto
 from typing import BinaryIO, Protocol

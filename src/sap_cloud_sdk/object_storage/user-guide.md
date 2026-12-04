@@ -1,4 +1,4 @@
-# ObjectStore User Guide
+# Object Storage User Guide
 
 Provides a simple and unified way to connect to Object Store services on SAP BTP. It abstracts configuration, authentication, and transport, making it easy to upload and download files without dealing with provider-specific details.
 
@@ -7,14 +7,10 @@ Provides a simple and unified way to connect to Object Store services on SAP BTP
 ## Installation
 
 ```bash
-# Using uv (recommended)
 uv add sap-cloud-sdk
-
-# Using pip
-pip install sap-cloud-sdk
 ```
 
-See further information about installation in the [main documentation](/README.md#installation).
+See further information about installation in the [main documentation](../../../README.md#installation).
 
 ## Import
 
@@ -35,18 +31,17 @@ client.put_object_from_bytes(
     name="hello.txt", data=b"Hello, World!", content_type="text/plain"
 )
 
-response = client.get_object("hello.txt")
-try:
-    print(response.read().decode("utf-8"))
-finally:
-    response.close()
+with client.get_object("hello.txt") as reader:
+    print(reader.read().decode("utf-8"))
+
+client.delete_object("hello.txt")
 ```
 
 ---
 
 ## Getting Started
 
-Use `create_client()` with the logical instance name from your Cloud descriptor.
+Use `create_client()` with the logical instance name associated with your service binding.
 When no configuration is supplied, it reads the binding, detects S3, Azure, or
 GCS from its keys, and creates the matching client.
 
@@ -56,20 +51,22 @@ from sap_cloud_sdk.object_storage import create_client
 client = create_client(instance="default")
 ```
 
-> **`instance` refers to the instance name defined in your Cloud descriptor.**
-> It determines the credentials or mounted secrets that are resolved.
+`instance` selects the instance-specific mounted secrets or environment variables.
+It defaults to `"default"`. An explicit `config` takes precedence over `instance`.
 
 ### Explicit Configuration
 
 Pass a public configuration type to bypass service-binding discovery:
 
 ```python
+import os
+
 from sap_cloud_sdk.object_storage import S3Config, create_client
 
 client = create_client(
     config=S3Config(
-        access_key_id="...",
-        secret_access_key="...",
+        access_key_id=os.environ["OBJECT_STORE_ACCESS_KEY_ID"],
+        secret_access_key=os.environ["OBJECT_STORE_SECRET_ACCESS_KEY"],
         bucket="my-bucket",
         host="localhost:9000",
         disable_ssl=True,  # Plain HTTP; (default is False)
@@ -77,24 +74,27 @@ client = create_client(
 )
 ```
 
-> **Note:** `disable_ssl` is S3-only and has no effect for Azure or GCS.
+S3 uses TLS by default. Set `S3Config.disable_ssl=True` for an HTTP-only local
+endpoint. Supply credentials from secure application configuration.
 
 For Azure Blob Storage and GCS, pass `AzureConfig` or `GcsConfig` respectively:
 
 ```python
+import os
+
 from sap_cloud_sdk.object_storage import AzureConfig, GcsConfig, create_client
 
 azure_client = create_client(
     config=AzureConfig(
         container_name="my-container",
         container_uri="https://my-account.blob.core.windows.net/my-container",
-        sas_token="...",
+        sas_token=os.environ["OBJECT_STORE_SAS_TOKEN"],
     ),
 )
 
 gcs_client = create_client(
     config=GcsConfig(
-        base64_encoded_private_key_data="...",
+        base64_encoded_private_key_data=os.environ["OBJECT_STORE_GCS_KEY_BASE64"],
         project_id="my-project",
         bucket="my-bucket",
     ),
@@ -104,6 +104,8 @@ gcs_client = create_client(
 ---
 
 ## Portable Interface
+
+Every provider returns the same concrete `ObjectStoreClient` class.
 
 Regardless of the detected provider, `create_client()` returns an
 `ObjectStoreClient`. The following surface is guaranteed to behave the same
@@ -157,10 +159,14 @@ with open("/path/to/file.txt", "rb") as file:
     client.put_object(
         name="uploaded.txt",
         stream=file,
-        size=os.path.getsize("/path/to/file.txt"),
+        size=os.fstat(file.fileno()).st_size,
         content_type="text/plain",
     )
 ```
+
+Stream uploads start at the current position. The caller owns a supplied stream.
+A credential retry restores that position; streams that cannot be rewound are
+not replayed. The SDK closes streams it creates for bytes or files.
 
 ---
 
@@ -179,6 +185,11 @@ try:
 finally:
     response.close()
 ```
+
+Use a context manager or call `close()` to release the reader. Closing is
+idempotent; reading a closed reader raises `ValueError`. Credential rejection
+can be retried while opening the download. Later read failures raise
+`ObjectOperationError` without reopening or resuming it.
 
 ### Check Object Existence
 
@@ -205,6 +216,9 @@ print(f"Last Modified: {metadata.last_modified}")
 print(f"Storage Class: {metadata.storage_class}")
 ```
 
+`storage_class` and `owner` are provider-dependent optional fields. ETags are
+opaque values rather than portable content checksums.
+
 ### List Objects
 
 ```python
@@ -215,6 +229,9 @@ documents = client.list_objects(prefix="documents/")
 for obj in documents:
     print(f"{obj.key} - {obj.size} bytes - {obj.last_modified}")
 ```
+
+Listing includes nested keys on all providers. Pagination is handled internally,
+and the returned list uses memory proportional to the object count.
 
 ---
 
@@ -231,11 +248,12 @@ client.delete_object("non-existent.txt")
 
 ## Multi-tenancy
 
-- **Supported:** No (Object Store is not multi-tenant aware)
-- **Authentication:** N/A
+- **Supported:** No (Object Storage does not enforce tenant isolation)
+- **Authentication:** Other — provider credentials from a service binding or config
 - **How to use:** Object Store uses static access-key or provider service
   credentials. Each service binding is scoped to one storage container or bucket.
-  To serve multiple tenants, provision a separate service instance per tenant.
+  Applications must provision and select isolated storage and credentials for
+  their tenants; object key prefixes alone do not enforce isolation.
 - **Further reading:**
   [SAP Object Store Service — SAP Help Portal](https://help.sap.com/docs/object-store)
 
@@ -279,6 +297,10 @@ except ListObjectsError as error:
 
 ---
 
+`ConfigError` and `ClientCreationError` can also occur during credential refresh.
+Handle these at the appropriate application boundary. Avoid exposing raw provider
+exception causes, which may contain request details.
+
 ## Configuration
 
 ### Provider Detection and Binding Discovery
@@ -302,6 +324,10 @@ provider signature; a source with only partial keys is skipped in favour of a
 later, complete one. A binding whose keys match more than one provider is
 rejected with `ClientCreationError`, since one binding must belong to exactly
 one provider.
+
+Credential loading and reloads use the shared Secret Resolver's fallback
+policy: an incomplete or unreadable mount can fall back to a later source, and
+resolved credentials are validated before use.
 
 See the [Secret Resolver guide](../core/secret_resolver/user-guide.md) for the
 general mounting conventions.
@@ -340,6 +366,9 @@ export CLOUD_SDK_CFG_OBJECTSTORE_DEFAULT_SAS_TOKEN="sp=racwdl&st=2024-01-01T00:0
 export CLOUD_SDK_CFG_OBJECTSTORE_DEFAULT_CONTAINER_NAME="my-container"
 ```
 
+The URI must identify `container_name` and must not contain a query, fragment,
+or embedded credentials. Supply the SAS separately.
+
 ### Google Cloud Storage Configuration
 
 **Required binding keys (mounted files or env vars):**
@@ -354,3 +383,6 @@ export CLOUD_SDK_CFG_OBJECTSTORE_DEFAULT_BASE64ENCODEDPRIVATEKEYDATA="..."
 export CLOUD_SDK_CFG_OBJECTSTORE_DEFAULT_PROJECTID="my-gcp-project"
 export CLOUD_SDK_CFG_OBJECTSTORE_DEFAULT_BUCKET="my-bucket"
 ```
+
+The client uses the supplied service account and does not fall back to ambient
+Application Default Credentials.

@@ -182,26 +182,15 @@ Tests are skipped automatically when `CLOUD_SDK_CFG_DPI_NG_DEFAULT_BASE_URL` or 
 
 ### ObjectStore Integration Tests
 
-For ObjectStore integration tests, configure the variables for the provider(s)
-under test in `.env_integration_tests`. Each provider lives under its own
-instance name so a single run can exercise all three at once. Providers without credentials are skipped.
+For ObjectStore integration tests, configure the following variables in `.env_integration_tests`:
 
 ```bash
-# ObjectStore S3 Configuration
+# ObjectStore Configuration
 CLOUD_SDK_CFG_OBJECTSTORE_DEFAULT_HOST=your-host-here
 CLOUD_SDK_CFG_OBJECTSTORE_DEFAULT_ACCESS_KEY_ID=your-access-key-id-here
-CLOUD_SDK_CFG_OBJECTSTORE_DEFAULT_SECRET_ACCESS_KEY=your-secret-access-key-here
+CLOUD_SDK_CFG_OBJECTSTORE_DEFAULT_SECRET_ACCESS_KEY=your-secret-access-key-kere
 CLOUD_SDK_CFG_OBJECTSTORE_DEFAULT_BUCKET=your-bucket-here
-
-# ObjectStore Azure Blob Storage Configuration
-CLOUD_SDK_CFG_OBJECTSTORE_AZURE_CONTAINER_NAME=your-container-name-here
-CLOUD_SDK_CFG_OBJECTSTORE_AZURE_CONTAINER_URI=your-container-uri-here
-CLOUD_SDK_CFG_OBJECTSTORE_AZURE_SAS_TOKEN=your-sas-token-here
-
-# ObjectStore GCS Configuration
-CLOUD_SDK_CFG_OBJECTSTORE_GCS_BASE64ENCODEDPRIVATEKEYDATA=your-base64-service-account-json-here
-CLOUD_SDK_CFG_OBJECTSTORE_GCS_PROJECTID=your-gcp-project-id-here
-CLOUD_SDK_CFG_OBJECTSTORE_GCS_BUCKET=your-bucket-here
+CLOUD_SDK_CFG_OBJECTSTORE_DEFAULT_SSL_ENABLED=false
 ```
 
 ## CI Behavior
@@ -245,7 +234,6 @@ uv run pytest tests/destination/integration/ -v
 uv run pytest tests/dms/integration/ -v
 uv run pytest tests/dpi_ng/integration/consent/ -v
 uv run pytest tests/objectstore/integration/ -v
-uv run pytest tests/object_storage/integration/ -v
 ```
 
 ### BDD Scenarios
@@ -260,3 +248,23 @@ Scenario: Upload object from bytes
   Then the upload should be successful
   And the object should exist in the store
 ```
+
+### Multi-provider Object Storage
+
+Run the public facade's integration suite:
+
+    uv run pytest tests/object_storage/integration -v
+
+Configure the provider-specific variables in .env_integration_tests.example;
+S3 uses the existing CLOUD_SDK_CFG_OBJECTSTORE_DEFAULT_* variables. Azure and GCS
+bindings use OBJECTSTORE_AZURE_* and OBJECTSTORE_GCS_* respectively.
+
+Each provider without credentials is skipped independently. Network-failure
+scenarios for S3 and Azure use dummy credentials and a closed local port. Real
+service scenarios use unique timestamped object prefixes and delete their test
+objects after each scenario, including failed uploads.
+
+The integration suite covers bytes, stream and file uploads, managed downloads,
+metadata, recursive prefix listing, object existence, idempotent deletion, and
+missing-object behavior. Credential rotation and retry remain unit-test concerns.
+A skipped provider is not evidence that its real-service integration passed.

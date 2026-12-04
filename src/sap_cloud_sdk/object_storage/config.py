@@ -1,24 +1,32 @@
-"""Binding data and client configuration for object store backends."""
+"""Explicit provider configurations and raw BTP credential-binding models."""
 
 from dataclasses import dataclass, field
 from typing import Union
+from urllib.parse import unquote, urlsplit
 
-from sap_cloud_sdk.core.secret_resolver import read_from_mount_and_fallback_to_env_var
 from sap_cloud_sdk.object_storage._models import ObjectStoreProvider
 from sap_cloud_sdk.object_storage.exceptions import ConfigError
 
 
+def _require_fields(config: object, names: tuple[str, ...]) -> None:
+    missing = [
+        name
+        for name in names
+        if not isinstance(getattr(config, name), str)
+        or not getattr(config, name).strip()
+    ]
+    if missing:
+        raise ConfigError(
+            f"Missing required configuration fields: {', '.join(missing)}"
+        )
+
+
 @dataclass
 class S3Config:
-    """Client configuration for S3-compatible object storage.
+    """S3-compatible credentials, bucket and endpoint (host[:port]).
 
-    Args:
-        access_key_id: S3 access key.
-        secret_access_key: S3 secret key.
-        bucket: Target bucket name.
-        host: S3-compatible endpoint host.
-        disable_ssl: Disable TLS for the MinIO connection. Useful for local
-            development against an HTTP-only MinIO instance. Defaults to False.
+    TLS is enabled unless disable_ssl is explicitly set for an HTTP endpoint.
+    Credential values are excluded from the generated representation.
     """
 
     access_key_id: str = field(repr=False)
@@ -30,27 +38,21 @@ class S3Config:
 
 @dataclass
 class AzureConfig:
-    """Client configuration for Azure Blob Storage.
+    """Azure container URI and its SAS token, supplied separately.
 
-    Args:
-        container_name: Container name.
-        container_uri: Full container URI.
-        sas_token: Shared access signature token.
+    container_uri must not contain a query, fragment or embedded credentials.
     """
 
     container_name: str
-    container_uri: str
+    container_uri: str = field(repr=False)
     sas_token: str = field(repr=False)
 
 
 @dataclass
 class GcsConfig:
-    """Client configuration for Google Cloud Storage.
+    """GCS bucket, project and base64-encoded service-account JSON.
 
-    Args:
-        base64_encoded_private_key_data: Base64-encoded service account JSON.
-        project_id: GCP project ID.
-        bucket: Target bucket name.
+    The service-account data is excluded from the generated representation.
     """
 
     base64_encoded_private_key_data: str = field(repr=False)
@@ -58,12 +60,47 @@ class GcsConfig:
     bucket: str
 
 
+_ProviderConfig = Union[S3Config, AzureConfig, GcsConfig]
+
+
+def _validate_config(config: _ProviderConfig) -> None:
+    if isinstance(config, S3Config):
+        _require_fields(
+            config, ("access_key_id", "secret_access_key", "bucket", "host")
+        )
+        if not isinstance(config.disable_ssl, bool):
+            raise ConfigError("disable_ssl must be a boolean")
+    elif isinstance(config, AzureConfig):
+        _require_fields(config, ("container_name", "container_uri", "sas_token"))
+        try:
+            uri = urlsplit(config.container_uri)
+            valid = (
+                uri.scheme in ("http", "https")
+                and uri.hostname
+                and not uri.query
+                and not uri.fragment
+                and not uri.username
+                and unquote(uri.path.rstrip("/").rsplit("/", 1)[-1])
+                == config.container_name
+            )
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ConfigError(
+                "container_uri must identify container_name in an HTTP(S) URL "
+                "without credentials or query"
+            )
+    elif isinstance(config, GcsConfig):
+        _require_fields(
+            config, ("base64_encoded_private_key_data", "project_id", "bucket")
+        )
+    else:
+        raise ConfigError("Unsupported object storage configuration type")
+
+
 @dataclass
 class S3BindingData:
-    """Raw service-binding credentials for S3-compatible object storage.
-
-    Filled by the secret resolver; all fields are plain strings.
-    """
+    """String fields loaded from an S3 BTP service binding."""
 
     access_key_id: str = field(default="", repr=False)
     secret_access_key: str = field(default="", repr=False)
@@ -71,146 +108,57 @@ class S3BindingData:
     host: str = ""
 
     def validate(self) -> None:
-        """Raise ConfigError if any runtime-required field is empty."""
-        missing = [
-            name
-            for name, value in [
-                ("access_key_id", self.access_key_id),
-                ("secret_access_key", self.secret_access_key),
-                ("bucket", self.bucket),
-                ("host", self.host),
-            ]
-            if not value
-        ]
-        if missing:
-            raise ConfigError(
-                f"s3 binding is missing required field(s): {', '.join(missing)}"
-            )
+        """Refuse missing credentials before constructing a backend."""
+        _validate_config(self.to_config())
 
-    def to_config(self, *, disable_ssl: bool = False) -> S3Config:
-        """Return an S3Config with credentials from this binding."""
+    def to_config(self) -> S3Config:
+        """Create the runtime configuration with TLS enabled."""
         return S3Config(
-            access_key_id=self.access_key_id,
-            secret_access_key=self.secret_access_key,
-            bucket=self.bucket,
-            host=self.host,
-            disable_ssl=disable_ssl,
+            self.access_key_id, self.secret_access_key, self.bucket, self.host
         )
 
 
 @dataclass
 class AzureBindingData:
-    """Raw service-binding credentials for Azure Blob Storage.
-
-    Filled by the secret resolver; all fields are plain strings.
-    """
+    """String fields loaded from an Azure BTP service binding."""
 
     container_name: str = ""
-    container_uri: str = ""
+    container_uri: str = field(default="", repr=False)
     sas_token: str = field(default="", repr=False)
 
     def validate(self) -> None:
-        """Raise ConfigError if any runtime-required field is empty."""
-        missing = [
-            name
-            for name, value in [
-                ("container_name", self.container_name),
-                ("container_uri", self.container_uri),
-                ("sas_token", self.sas_token),
-            ]
-            if not value
-        ]
-        if missing:
-            raise ConfigError(
-                f"azure binding is missing required field(s): {', '.join(missing)}"
-            )
+        """Refuse missing credentials before constructing a backend."""
+        _validate_config(self.to_config())
 
     def to_config(self) -> AzureConfig:
-        """Return an AzureConfig with credentials from this binding."""
-        return AzureConfig(
-            container_name=self.container_name,
-            container_uri=self.container_uri,
-            sas_token=self.sas_token,
-        )
+        """Create the runtime configuration."""
+        return AzureConfig(self.container_name, self.container_uri, self.sas_token)
 
 
 @dataclass
 class GcsBindingData:
-    """Raw service-binding credentials for Google Cloud Storage.
-
-    Filled by the secret resolver; all fields are plain strings.
-    """
+    """String fields loaded from a GCS BTP service binding."""
 
     base64EncodedPrivateKeyData: str = field(
-        default="",
-        repr=False,
-        metadata={"secret": "base64EncodedPrivateKeyData"},
+        default="", repr=False, metadata={"secret": "base64EncodedPrivateKeyData"}
     )
     projectId: str = field(default="", metadata={"secret": "projectId"})
     bucket: str = ""
 
     def validate(self) -> None:
-        """Raise ConfigError if any runtime-required field is empty."""
-        missing = [
-            name
-            for name, value in [
-                ("base64EncodedPrivateKeyData", self.base64EncodedPrivateKeyData),
-                ("projectId", self.projectId),
-                ("bucket", self.bucket),
-            ]
-            if not value
-        ]
-        if missing:
-            raise ConfigError(
-                f"gcs binding is missing required field(s): {', '.join(missing)}"
-            )
+        """Refuse missing credentials before constructing a backend."""
+        _validate_config(self.to_config())
 
     def to_config(self) -> GcsConfig:
-        """Return a GcsConfig with credentials from this binding."""
-        return GcsConfig(
-            base64_encoded_private_key_data=self.base64EncodedPrivateKeyData,
-            project_id=self.projectId,
-            bucket=self.bucket,
-        )
+        """Map service-binding camelCase fields to the runtime configuration."""
+        return GcsConfig(self.base64EncodedPrivateKeyData, self.projectId, self.bucket)
 
 
 _BINDING_TYPES: dict[
     ObjectStoreProvider,
     type[S3BindingData] | type[AzureBindingData] | type[GcsBindingData],
 ] = {
-    ObjectStoreProvider.S3: S3BindingData,
     ObjectStoreProvider.AZURE: AzureBindingData,
     ObjectStoreProvider.GCS: GcsBindingData,
+    ObjectStoreProvider.S3: S3BindingData,
 }
-
-
-def load_from_env_or_mount(
-    provider: ObjectStoreProvider, instance: str
-) -> Union[S3Config, AzureConfig, GcsConfig]:
-    """Resolve, validate, and wrap the binding for a detected provider.
-
-    Args:
-        provider: The provider detected for this instance.
-        instance: Logical instance name used for secret resolution.
-
-    Returns:
-        The validated config for ``provider``.
-
-    Raises:
-        ConfigError: If loading or validation fails.
-    """
-    binding = _BINDING_TYPES[provider]()
-    try:
-        read_from_mount_and_fallback_to_env_var(
-            base_volume_mount="/etc/secrets/appfnd",
-            base_var_name="CLOUD_SDK_CFG",
-            module="objectstore",
-            instance=instance,
-            target=binding,
-        )
-    except Exception as e:
-        raise ConfigError(
-            f"failed to load objectstore configuration for instance='{instance}': {e}"
-        ) from e
-    binding.validate()
-    return binding.to_config()

@@ -1,46 +1,41 @@
-"""Argument-validation helpers shared by object store backends."""
+"""Input checks shared by all public object storage operations."""
 
 from typing import BinaryIO
 
 
+def _nonempty_string(value: str, parameter: str) -> None:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{parameter} must be a non-empty string")
+
+
 def validate_object_name(name: str) -> None:
-    """Require a non-empty object name/key."""
-    if not name:
-        raise ValueError("name must be a non-empty string")
+    _nonempty_string(name, "name")
 
 
 def validate_prefix(prefix: str) -> None:
-    """Require the list prefix to be a string (empty is allowed)."""
     if not isinstance(prefix, str):
         raise ValueError("prefix must be a string")
 
 
 def validate_put_from_bytes(name: str, data: bytes, content_type: str) -> None:
-    """Validate arguments for an upload from an in-memory byte string."""
     validate_object_name(name)
     if not isinstance(data, bytes):
         raise ValueError("data must be bytes")
-    if not content_type:
-        raise ValueError("content_type must be a non-empty string")
+    _nonempty_string(content_type, "content_type")
 
 
 def validate_put_object(
     name: str, stream: BinaryIO, size: int, content_type: str
 ) -> None:
-    """Validate arguments for an upload from a binary stream."""
     validate_object_name(name)
-    if not hasattr(stream, "read"):
+    if not callable(getattr(stream, "read", None)):
         raise ValueError("stream must be a readable binary stream")
-    if size < 0:
-        raise ValueError("size must be non-negative")
-    if not content_type:
-        raise ValueError("content_type must be a non-empty string")
+    if not isinstance(size, int) or isinstance(size, bool) or size < 0:
+        raise ValueError("size must be a non-negative integer")
+    _nonempty_string(content_type, "content_type")
 
 
 def validate_put_from_file(name: str, file_path: str, content_type: str) -> None:
-    """Validate arguments for an upload from a local file path."""
     validate_object_name(name)
-    if not file_path:
-        raise ValueError("file_path must be a non-empty string")
-    if not content_type:
-        raise ValueError("content_type must be a non-empty string")
+    _nonempty_string(file_path, "file_path")
+    _nonempty_string(content_type, "content_type")

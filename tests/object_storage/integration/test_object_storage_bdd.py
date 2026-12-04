@@ -1,7 +1,10 @@
-"""Step definitions for the multi-provider object storage integration suite."""
+"""Public API BDD scenarios for every configured real storage provider."""
 
 import io
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TypeVar
 
 import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
@@ -13,10 +16,10 @@ from sap_cloud_sdk.object_storage.exceptions import (
     ObjectOperationError,
 )
 
-from .conftest import build_live_client, build_unreachable_client
+from .conftest import build_live_client
 
 scenarios("object_storage.feature")
-
+_T = TypeVar("_T")
 _ERRORS = {
     "ObjectNotFoundError": ObjectNotFoundError,
     "ObjectOperationError": ObjectOperationError,
@@ -29,8 +32,8 @@ _ERRORS = {
 class ScenarioContext:
     client: ObjectStoreClient | None = None
     prefix: str = ""
-    error: BaseException | None = None
-    downloaded: bytes = b""
+    error: Exception | None = None
+    live: bool = False
     created: list[str] = field(default_factory=list)
 
     def key(self, name: str) -> str:
@@ -38,152 +41,181 @@ class ScenarioContext:
 
 
 @pytest.fixture
-def context(object_prefix):
+def context(object_prefix: str) -> Iterator[ScenarioContext]:
     ctx = ScenarioContext(prefix=object_prefix)
     yield ctx
-    if ctx.client is not None and ctx.created:
+    if ctx.client is not None:
         for key in ctx.created:
-            try:
-                ctx.client.delete_object(key)
-            except Exception:
-                pass
+            ctx.client.delete_object(key)
 
 
-def _run(context: ScenarioContext, action):
-    """Execute ``action`` and stash any exception for later assertion."""
+def _client(context: ScenarioContext) -> ObjectStoreClient:
+    assert context.client is not None
+    return context.client
+
+
+def _run(context: ScenarioContext, action: Callable[[], _T]) -> _T | None:
     context.error = None
     try:
         return action()
-    except Exception as exc:  # noqa: BLE001 - scenarios assert on the captured type
-        context.error = exc
+    except Exception as exception:
+        context.error = exception
         return None
 
 
+def _upload(context: ScenarioContext, name: str, action: Callable[[], None]) -> None:
+    if context.live:
+        # Register before upload so cleanup also covers partial-success failures.
+        context.created.append(context.key(name))
+        _run(context, lambda: _client(context).delete_object(context.key(name)))
+        assert context.error is None
+    _run(context, action)
+
+
 @given(parsers.parse('a live "{provider}" object storage client'))
-def _live(context, provider):
-    context.client = build_live_client(provider)
+def live(
+    context: ScenarioContext, provider: str, live_clients: dict[str, ObjectStoreClient]
+) -> None:
+    if provider not in live_clients:
+        live_clients[provider] = build_live_client(provider)
+    context.client = live_clients[provider]
+    context.live = True
 
 
 @given(parsers.parse('an unreachable "{provider}" object storage client'))
-def _unreachable(context, provider):
-    context.client = build_unreachable_client(provider)
+def unreachable(
+    context: ScenarioContext,
+    provider: str,
+    failure_simulation: dict[str, ObjectStoreClient],
+) -> None:
+    context.client = failure_simulation[provider]
 
 
 @when(parsers.parse('I upload "{content}" as bytes to "{name}"'))
-def _upload_bytes(context, content, name):
-    key = context.key(name)
-    _run(
+def upload_bytes(context: ScenarioContext, content: str, name: str) -> None:
+    _upload(
         context,
-        lambda: context.client.put_object_from_bytes(
-            key, content.encode(), "text/plain"
+        name,
+        lambda: _client(context).put_object_from_bytes(
+            context.key(name), content.encode(), "text/plain"
         ),
     )
-    if context.error is None:
-        context.created.append(key)
 
 
 @when(parsers.parse('I upload a 5-byte stream to "{name}"'))
-def _upload_stream(context, name):
-    key = context.key(name)
-    _run(
+def upload_stream(context: ScenarioContext, name: str) -> None:
+    _upload(
         context,
-        lambda: context.client.put_object(
-            key, io.BytesIO(b"abcde"), 5, "application/octet-stream"
+        name,
+        lambda: _client(context).put_object(
+            context.key(name), io.BytesIO(b"abcde"), 5, "application/octet-stream"
         ),
     )
-    if context.error is None:
-        context.created.append(key)
 
 
 @when(parsers.parse('I upload a temporary file to "{name}"'))
-def _upload_file(context, name, tmp_path):
+def upload_file(context: ScenarioContext, name: str, tmp_path: Path) -> None:
     source = tmp_path / "payload.txt"
     source.write_text("file-content")
-    key = context.key(name)
-    _run(
+    _upload(
         context,
-        lambda: context.client.put_object_from_file(key, str(source), "text/plain"),
+        name,
+        lambda: _client(context).put_object_from_file(
+            context.key(name), str(source), "text/plain"
+        ),
     )
-    if context.error is None:
-        context.created.append(key)
 
 
 @when(parsers.parse('I upload the missing file "{path}" to "{name}"'))
-def _upload_missing_file(context, path, name):
+def upload_missing_file(context: ScenarioContext, path: str, name: str) -> None:
     _run(
         context,
-        lambda: context.client.put_object_from_file(
+        lambda: _client(context).put_object_from_file(
             context.key(name), path, "text/plain"
         ),
     )
 
 
 @when(parsers.parse('I download the missing object "{name}"'))
-def _download_missing(context, name):
-    _run(context, lambda: context.client.get_object(context.key(name)))
+def download_missing(context: ScenarioContext, name: str) -> None:
+    def action() -> None:
+        with _client(context).get_object(context.key(name)):
+            pass
+
+    _run(context, action)
 
 
 @when("I download an object with an empty name")
-def _download_empty_name(context):
-    _run(context, lambda: context.client.get_object(""))
+def download_empty(context: ScenarioContext) -> None:
+    _run(context, lambda: _client(context).get_object(""))
 
 
 @when(parsers.parse('I fetch metadata for "{name}"'))
-def _head(context, name):
-    _run(context, lambda: context.client.head_object(context.key(name)))
+def head(context: ScenarioContext, name: str) -> None:
+    _run(context, lambda: _client(context).head_object(context.key(name)))
 
 
 @when(parsers.parse('I check whether "{name}" exists'))
-def _check_exists(context, name):
-    _run(context, lambda: context.client.object_exists(context.key(name)))
+def check_exists(context: ScenarioContext, name: str) -> None:
+    _run(context, lambda: _client(context).object_exists(context.key(name)))
 
 
 @when(parsers.parse('I delete "{name}"'))
-def _delete(context, name):
-    _run(context, lambda: context.client.delete_object(context.key(name)))
+def delete(context: ScenarioContext, name: str) -> None:
+    _run(context, lambda: _client(context).delete_object(context.key(name)))
 
 
 @when("I list the test prefix")
-def _list_prefix(context):
-    _run(context, lambda: context.client.list_objects(context.prefix))
+def list_prefix(context: ScenarioContext) -> None:
+    _run(context, lambda: _client(context).list_objects(context.prefix))
 
 
 @then(parsers.parse('downloading "{name}" returns "{expected}"'))
-def _download_matches(context, name, expected):
-    reader = context.client.get_object(context.key(name))
-    with reader as stream:
-        assert stream.read().decode() == expected
+def download_matches(context: ScenarioContext, name: str, expected: str) -> None:
+    def action() -> bytes:
+        with _client(context).get_object(context.key(name)) as stream:
+            first = stream.read(2)
+            assert stream.read(0) == b""
+            return first + stream.read()
+
+    result = _run(context, action)
+    assert context.error is None
+    assert result == expected.encode()
 
 
 @then(parsers.parse('the metadata size of "{name}" is {size:d}'))
-def _metadata_size(context, name, size):
-    assert context.client.head_object(context.key(name)).size == size
+def metadata_size(context: ScenarioContext, name: str, size: int) -> None:
+    result = _run(context, lambda: _client(context).head_object(context.key(name)))
+    assert context.error is None and result is not None
+    assert result.size == size
 
 
 @then(parsers.parse('listing the test prefix includes "{name}"'))
-def _list_includes(context, name):
-    keys = {meta.key for meta in context.client.list_objects(context.prefix)}
-    assert context.key(name) in keys
+def list_includes(context: ScenarioContext, name: str) -> None:
+    result = _run(context, lambda: _client(context).list_objects(context.prefix))
+    assert context.error is None and result is not None
+    assert context.key(name) in {metadata.key for metadata in result}
 
 
 @then(parsers.parse('the object "{name}" exists'))
-def _exists(context, name):
-    assert context.client.object_exists(context.key(name)) is True
+def exists(context: ScenarioContext, name: str) -> None:
+    result = _run(context, lambda: _client(context).object_exists(context.key(name)))
+    assert context.error is None
+    assert result is True
 
 
 @then(parsers.parse('the object "{name}" does not exist'))
-def _not_exists(context, name):
-    assert context.client.object_exists(context.key(name)) is False
+def not_exists(context: ScenarioContext, name: str) -> None:
+    result = _run(context, lambda: _client(context).object_exists(context.key(name)))
+    assert context.error is None
+    assert result is False
 
 
 @then(parsers.parse('the operation fails with "{error_name}"'))
-def _fails_with(context, error_name):
-    assert context.error is not None, "expected an error but none was raised"
-    assert isinstance(context.error, _ERRORS[error_name]), (
-        f"expected {error_name}, got {type(context.error).__name__}"
-    )
+def fails_with(context: ScenarioContext, error_name: str) -> None:
+    assert isinstance(context.error, _ERRORS[error_name])
 
 
 @then("no error is raised")
-def _no_error(context):
-    assert context.error is None, f"unexpected error: {context.error!r}"
+def no_error(context: ScenarioContext) -> None:
+    assert context.error is None

@@ -8,6 +8,10 @@ objectstore instance.
 import os
 
 from sap_cloud_sdk.core.secret_resolver import resolve_base_mount
+from sap_cloud_sdk.core.secret_resolver._validation import (
+    _assert_within_base,
+    _validate_inputs,
+)
 from sap_cloud_sdk.object_storage._models import ObjectStoreProvider
 
 _SIGNATURES: dict[ObjectStoreProvider, set[str]] = {
@@ -37,13 +41,20 @@ def read_binding_keys(instance: str) -> set[str]:
         If none is complete, returns keys from the first non-empty source.
         Returns an empty set only when every source is empty.
     """
+    _validate_inputs("objectstore", instance)
+    if any(character in instance for character in ("/", "\\", ":")):
+        raise ValueError("instance must be a single safe path component")
     resolved_base = resolve_base_mount()
     sources: list[set[str]] = []
 
     if os.environ.get("SERVICE_BINDING_ROOT") is not None:
-        sources.append(_scan_dir(os.path.join(resolved_base, "objectstore")))
+        flat_path = os.path.join(resolved_base, "objectstore")
+        _assert_within_base(resolved_base, flat_path)
+        sources.append(_scan_dir(flat_path))
 
-    sources.append(_scan_dir(os.path.join(resolved_base, "objectstore", instance)))
+    instance_path = os.path.join(resolved_base, "objectstore", instance)
+    _assert_within_base(resolved_base, instance_path)
+    sources.append(_scan_dir(instance_path))
 
     prefix = f"CLOUD_SDK_CFG_OBJECTSTORE_{instance.upper().replace('-', '_')}_"
     sources.append(
@@ -67,8 +78,9 @@ def read_binding_keys(instance: str) -> set[str]:
 def _scan_dir(directory: str) -> set[str]:
     """Return file names in ``directory``, or an empty set if absent."""
     try:
-        return {entry.name for entry in os.scandir(directory) if entry.is_file()}
-    except (FileNotFoundError, NotADirectoryError, OSError):
+        with os.scandir(directory) as entries:
+            return {entry.name for entry in entries if entry.is_file()}
+    except OSError:
         return set()
 
 

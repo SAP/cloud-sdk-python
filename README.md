@@ -76,7 +76,7 @@ Each module has comprehensive usage guides:
 - [DMS](src/sap_cloud_sdk/dms/user-guide.md)
 - [Extensibility](src/sap_cloud_sdk/extensibility/user-guide.md)
 - [IAS](src/sap_cloud_sdk/ias/user-guide.md)
-- [Object Storage](src/sap_cloud_sdk/object_storage/user-guide.md)
+- [Object Storage (S3, Azure, GCS)](src/sap_cloud_sdk/object_storage/user-guide.md)
 - [ObjectStore (deprecated)](src/sap_cloud_sdk/objectstore/user-guide.md)
 - [Secret Resolver](src/sap_cloud_sdk/core/secret_resolver/user-guide.md)
 - [Telemetry](src/sap_cloud_sdk/core/telemetry/user-guide.md)

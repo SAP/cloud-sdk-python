@@ -1,151 +1,140 @@
-"""Fixtures for the multi-provider object storage integration tests.
+"""Real-service BDD fixtures with bounded, credential-free failure simulations."""
 
-One ``pytest`` run exercises every live scenario against each provider whose
-credentials are present in ``.env_integration_tests``; providers without
-credentials are skipped per scenario. The S3 and Azure network-failure
-scenarios use dummy credentials and a dead local endpoint, so they always run.
-"""
-
-import logging
 import os
 import uuid
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
-import urllib3
 from azure.storage.blob import ContainerClient
 from dotenv import load_dotenv
+from minio import Minio
+from urllib3 import PoolManager, Timeout
 
-from sap_cloud_sdk.object_storage import create_client
-from sap_cloud_sdk.object_storage.config import AzureConfig, GcsConfig, S3Config
+from sap_cloud_sdk.object_storage import (
+    AzureConfig,
+    GcsConfig,
+    ObjectStoreClient,
+    S3Config,
+    create_client,
+)
 
-logger = logging.getLogger(__name__)
-
-PROVIDERS = ("s3", "azure", "gcs")
-# A closed local port: connection is refused immediately (no DNS, no long wait).
-_DEAD_ENDPOINT = "127.0.0.1:1"
-
-
-def pytest_configure(config):
-    config.addinivalue_line("markers", "integration: mark test as integration test")
+_TEST_ROOT = "sdk-python-integration-tests/object-storage/"
+_DEAD_HOST = "127.0.0.1:1"
 
 
-def pytest_collection_modifyitems(config, items):
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers", "integration: requires external service bindings"
+    )
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     for item in items:
-        if "integration" in str(item.fspath):
+        if "/integration/" in str(item.path):
             item.add_marker(pytest.mark.integration)
 
 
 @pytest.fixture(scope="session", autouse=True)
-def _load_integration_env():
+def integration_env() -> None:
     env_file = Path(__file__).parents[3] / ".env_integration_tests"
     if env_file.exists():
         load_dotenv(env_file)
-        logger.info("Loaded integration environment from %s", env_file)
 
 
-def _s3_config_from_env() -> S3Config | None:
-    prefix = "CLOUD_SDK_CFG_OBJECTSTORE_DEFAULT_"
-    host = os.getenv(f"{prefix}HOST")
-    access = os.getenv(f"{prefix}ACCESS_KEY_ID")
-    secret = os.getenv(f"{prefix}SECRET_ACCESS_KEY")
-    bucket = os.getenv(f"{prefix}BUCKET")
-    if not all([host, access, secret, bucket]):
-        return None
-    disable_ssl = os.getenv(f"{prefix}SSL_ENABLED", "true").lower() in ("false", "0")
-    return S3Config(
-        access_key_id=access,  # ty: ignore[invalid-argument-type]
-        secret_access_key=secret,  # ty: ignore[invalid-argument-type]
-        bucket=bucket,  # ty: ignore[invalid-argument-type]
-        host=host,  # ty: ignore[invalid-argument-type]
-        disable_ssl=disable_ssl,
-    )
+def _cleanup_stale(client: ObjectStoreClient) -> None:
+    # Preserve concurrently running scenarios; clean only this module's objects
+    # that have been abandoned for more than a day.
+    cutoff = datetime.now(UTC) - timedelta(days=1)
+    for metadata in client.list_objects(_TEST_ROOT):
+        if metadata.last_modified < cutoff:
+            client.delete_object(metadata.key)
 
 
-def _azure_config_from_env() -> AzureConfig | None:
-    prefix = "CLOUD_SDK_CFG_OBJECTSTORE_AZURE_"
-    name = os.getenv(f"{prefix}CONTAINER_NAME")
-    uri = os.getenv(f"{prefix}CONTAINER_URI")
-    token = os.getenv(f"{prefix}SAS_TOKEN")
-    if not all([name, uri, token]):
-        return None
-    return AzureConfig(
-        container_name=name,  # ty: ignore[invalid-argument-type]
-        container_uri=uri,  # ty: ignore[invalid-argument-type]
-        sas_token=token,  # ty: ignore[invalid-argument-type]
-    )
-
-
-def _gcs_config_from_env() -> GcsConfig | None:
-    prefix = "CLOUD_SDK_CFG_OBJECTSTORE_GCS_"
-    key = os.getenv(f"{prefix}BASE64ENCODEDPRIVATEKEYDATA")
-    project = os.getenv(f"{prefix}PROJECTID")
-    bucket = os.getenv(f"{prefix}BUCKET")
-    if not all([key, project, bucket]):
-        return None
-    return GcsConfig(
-        base64_encoded_private_key_data=key,  # ty: ignore[invalid-argument-type]
-        project_id=project,  # ty: ignore[invalid-argument-type]
-        bucket=bucket,  # ty: ignore[invalid-argument-type]
-    )
-
-
-_CONFIG_LOADERS = {
-    "s3": _s3_config_from_env,
-    "azure": _azure_config_from_env,
-    "gcs": _gcs_config_from_env,
-}
-
-
-def _require(provider: str):
-    """Load a provider's live config, skipping the scenario if it is absent."""
-    config = _CONFIG_LOADERS[provider]()
-    if config is None:
-        pytest.skip(f"no credentials configured for provider '{provider}'")
-    return config
-
-
-def build_live_client(provider: str):
-    """Return a live client for ``provider``, or skip if it has no credentials."""
-    return create_client(config=_require(provider))
-
-
-def build_unreachable_client(provider: str):
-    """Return a credential-free client aimed at a dead local endpoint."""
+def build_live_client(provider: str) -> ObjectStoreClient:
+    instance = "default" if provider == "s3" else provider
+    required = {
+        "s3": ("HOST", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY", "BUCKET"),
+        "azure": ("CONTAINER_NAME", "CONTAINER_URI", "SAS_TOKEN"),
+        "gcs": ("BASE64ENCODEDPRIVATEKEYDATA", "PROJECTID", "BUCKET"),
+    }[provider]
+    prefix = f"CLOUD_SDK_CFG_OBJECTSTORE_{instance.upper()}_"
+    values = {key: os.getenv(prefix + key, "") for key in required}
+    if not all(values.values()):
+        pytest.skip(f"No live {provider} binding configured")
     if provider == "s3":
-        client = create_client(
-            config=S3Config(
-                access_key_id="dummy-access-key",
-                secret_access_key="dummy-secret-key",
-                bucket="dummy-bucket",
-                host=_DEAD_ENDPOINT,
-                disable_ssl=True,
-            )
+        config = S3Config(
+            values["ACCESS_KEY_ID"],
+            values["SECRET_ACCESS_KEY"],
+            values["BUCKET"],
+            values["HOST"],
+            os.getenv(prefix + "SSL_ENABLED", "true").lower() in ("false", "0"),
         )
-        client._minio_client._http = urllib3.PoolManager(  # ty: ignore[unresolved-attribute]
-            retries=False, timeout=urllib3.Timeout(connect=1.0, read=1.0)
+    elif provider == "azure":
+        config = AzureConfig(
+            values["CONTAINER_NAME"], values["CONTAINER_URI"], values["SAS_TOKEN"]
         )
-        return client
-    if provider == "azure":
-        dead_uri = f"http://{_DEAD_ENDPOINT}/dummy-container"
-        client = create_client(
-            config=AzureConfig(
-                container_name="dummy-container",
-                container_uri=dead_uri,
-                sas_token="sv=dummy-token",
-            )
+    else:
+        config = GcsConfig(
+            values["BASE64ENCODEDPRIVATEKEYDATA"], values["PROJECTID"], values["BUCKET"]
         )
-        client._container = ContainerClient.from_container_url(  # ty: ignore[unresolved-attribute]
-            dead_uri,
-            credential="sv=dummy-token",
-            retry_total=0,
-            connection_timeout=1,
-            read_timeout=1,
+    client = create_client(config=config)
+    _cleanup_stale(client)
+    return client
+
+
+@pytest.fixture(scope="session", autouse=True)
+def live_clients(integration_env: None) -> Iterator[dict[str, ObjectStoreClient]]:
+    clients: dict[str, ObjectStoreClient] = {}
+    yield clients
+    for client in clients.values():
+        _cleanup_stale(client)
+
+
+@pytest.fixture
+def failure_simulation() -> Iterator[dict[str, ObjectStoreClient]]:
+    # Tune provider transports at construction, rather than replacing private
+    # fields on facade instances. These endpoints use only dummy credentials.
+    pool = PoolManager(retries=False, timeout=Timeout(connect=1, read=1))
+    azure_constructor = ContainerClient.from_container_url
+
+    def minio_constructor(*args, **kwargs):
+        return Minio(*args, **kwargs, http_client=pool)
+
+    def container_constructor(*args, **kwargs):
+        return azure_constructor(
+            *args, **kwargs, retry_total=0, connection_timeout=1, read_timeout=1
         )
-        return client
-    raise ValueError(f"unsupported network-failure provider: {provider}")
+
+    try:
+        with (
+            patch(
+                "sap_cloud_sdk.object_storage._s3.Minio", side_effect=minio_constructor
+            ),
+            patch(
+                "sap_cloud_sdk.object_storage._azure.ContainerClient.from_container_url",
+                side_effect=container_constructor,
+            ),
+        ):
+            yield {
+                "s3": create_client(
+                    config=S3Config(
+                        "fake-access", "fake-secret", "bucket", _DEAD_HOST, True
+                    )
+                ),
+                "azure": create_client(
+                    config=AzureConfig(
+                        "container", f"http://{_DEAD_HOST}/container", "sv=fake-sas"
+                    )
+                ),
+            }
+    finally:
+        pool.clear()
 
 
 @pytest.fixture
 def object_prefix() -> str:
-    return f"sdk-python-integration-tests/{uuid.uuid4()}/"
+    timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
+    return f"{_TEST_ROOT}{timestamp}-{uuid.uuid4()}/"

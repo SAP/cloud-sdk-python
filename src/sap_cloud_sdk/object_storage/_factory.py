@@ -1,102 +1,70 @@
-"""Object store client factory — provider detection and dispatch."""
-
-from typing import Callable, Union, cast
+"""Object storage factory with lazy, private provider selection."""
 
 from sap_cloud_sdk.core.secret_resolver import ConfigFactory
-from sap_cloud_sdk.object_storage._azure import AzureClient
+from sap_cloud_sdk.object_storage._backend import _Backend
+from sap_cloud_sdk.object_storage._client import ObjectStoreClient
 from sap_cloud_sdk.object_storage._detect import detect_provider, read_binding_keys
-from sap_cloud_sdk.object_storage._gcs import GcsClient
-from sap_cloud_sdk.object_storage._models import ObjectStoreProvider
-from sap_cloud_sdk.object_storage._protocol import ObjectStoreClient
-from sap_cloud_sdk.object_storage._s3 import S3Client
 from sap_cloud_sdk.object_storage.config import (
     AzureConfig,
     GcsConfig,
     S3Config,
+    _ProviderConfig,
     _BINDING_TYPES,
 )
-from sap_cloud_sdk.object_storage.exceptions import ClientCreationError, ConfigError
-
-_ProviderConfig = Union[S3Config, AzureConfig, GcsConfig]
+from sap_cloud_sdk.object_storage.exceptions import ClientCreationError
 
 
-def _make_static_factory(config: _ProviderConfig) -> Callable[[], _ProviderConfig]:
-    """Wrap a fixed config in a no-op factory (no rotation tracking)."""
+def _build_backend(config: _ProviderConfig) -> _Backend:
+    # Load only the selected SDK. Avoid coupling facade imports to provider SDKs.
+    if isinstance(config, S3Config):
+        from sap_cloud_sdk.object_storage._s3 import _S3Backend
 
-    def _factory() -> _ProviderConfig:
-        return config
+        return _S3Backend(config)
+    if isinstance(config, AzureConfig):
+        from sap_cloud_sdk.object_storage._azure import _AzureBackend
 
-    return _factory
+        return _AzureBackend(config)
+    if isinstance(config, GcsConfig):
+        from sap_cloud_sdk.object_storage._gcs import _GcsBackend
+
+        return _GcsBackend(config)
+    raise ClientCreationError("Unsupported object storage configuration type")
 
 
 def create_client(
-    *,
-    instance: str | None = None,
-    config: Union[S3Config, AzureConfig, GcsConfig, None] = None,
+    *, instance: str | None = None, config: _ProviderConfig | None = None
 ) -> ObjectStoreClient:
-    """Create an object store client with automatic provider detection.
-
-    When ``config`` is omitted the function reads the service binding for
-    ``instance`` from the secret mount or environment variables, infers the
-    cloud provider, and returns the matching concrete client.
+    """Create the portable client from a binding or an explicit provider config.
 
     Args:
-        instance: Instance name used for secret resolution. Defaults to
-            ``"default"`` and is ignored when ``config`` is provided.
-        config: Optional explicit client configuration. If provided,
-            auto-detection is skipped, this configuration is used directly, and
-            rotation tracking is disabled.
+        instance: Binding instance; None means "default". Ignored with config.
+        config: Explicit S3, Azure or GCS configuration. Disables discovery and
+            proactive rotation tracking; reactive rebuilding remains available.
 
     Returns:
-        A client satisfying the ``ObjectStoreClient`` protocol.
+        A concrete ObjectStoreClient, independent of the chosen provider.
 
     Raises:
-        ConfigError: If the binding cannot be loaded or is missing required fields.
-        ClientCreationError: If no provider can be detected or client creation fails.
+        ValueError: If the binding instance is not a safe path component.
+        ConfigError: If credentials cannot be loaded or validated.
+        ClientCreationError: If detection or provider construction fails.
     """
     if config is not None:
-        factory: Callable[[], _ProviderConfig] = _make_static_factory(config)
-        provider = _provider_for_config(config)
-    else:
-        resolved_instance = instance or "default"
-        keys = read_binding_keys(resolved_instance)
-        try:
-            provider = detect_provider(keys)
-        except ValueError as e:
-            raise ClientCreationError(
-                "Cannot create objectstore client for instance "
-                f"'{resolved_instance}': {e}"
-            ) from e
-        binding_cls = _BINDING_TYPES[provider]
-        factory = ConfigFactory(
-            module="objectstore",
-            instance=resolved_instance,
-            binding_cls=binding_cls,
-            extract=lambda b: b.to_config(),
-        )
-
+        if not isinstance(config, (S3Config, AzureConfig, GcsConfig)):
+            raise ClientCreationError("Unsupported object storage configuration type")
+        return ObjectStoreClient(lambda: config, _build_backend)
+    resolved_instance = "default" if instance is None else instance
+    keys = read_binding_keys(resolved_instance)
     try:
-        if provider is ObjectStoreProvider.S3:
-            return S3Client(cast(Callable[[], S3Config], factory))
-        if provider is ObjectStoreProvider.AZURE:
-            return AzureClient(cast(Callable[[], AzureConfig], factory))
-        if provider is ObjectStoreProvider.GCS:
-            return GcsClient(cast(Callable[[], GcsConfig], factory))
-    except (ConfigError, ClientCreationError):
-        raise
-    except Exception as e:
-        raise ConfigError(
-            f"failed to load objectstore configuration for instance '{instance}': {e}"
-        ) from e
-    raise ClientCreationError(f"Unsupported provider: {provider}")
-
-
-def _provider_for_config(config: _ProviderConfig) -> ObjectStoreProvider:
-    """Map an explicit config instance to its provider."""
-    if isinstance(config, S3Config):
-        return ObjectStoreProvider.S3
-    if isinstance(config, AzureConfig):
-        return ObjectStoreProvider.AZURE
-    if isinstance(config, GcsConfig):
-        return ObjectStoreProvider.GCS
-    raise ClientCreationError(f"Unsupported config type: {type(config).__name__}")
+        provider = detect_provider(keys)
+    except ValueError as exception:
+        raise ClientCreationError(
+            "Binding must contain exactly one complete provider signature"
+        ) from exception
+    factory: ConfigFactory[_ProviderConfig] = ConfigFactory(
+        module="objectstore",
+        instance=resolved_instance,
+        binding_cls=_BINDING_TYPES[provider],
+        extract=lambda binding: binding.to_config(),
+    )
+    return ObjectStoreClient(factory, _build_backend)

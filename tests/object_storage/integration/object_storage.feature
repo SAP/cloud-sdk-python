@@ -99,3 +99,15 @@ Feature: Multi-provider object storage
       | provider |
       | s3       |
       | azure    |
+
+  Scenario Outline: Prefix listing includes nested objects
+    Given a live "<provider>" object storage client
+    When I upload "nested content" as bytes to "folder/nested/object.txt"
+    Then listing the test prefix includes "folder/nested/object.txt"
+    And downloading "folder/nested/object.txt" returns "nested content"
+
+    Examples:
+      | provider |
+      | s3       |
+      | azure    |
+      | gcs      |

@@ -18,11 +18,8 @@ from sap_cloud_sdk.agentgateway._token_cache import (
 
 def _make_jwt(claims: dict) -> str:
     """Build a non-signed JWT for testing (header.payload.signature)."""
-    header = base64.urlsafe_b64encode(json.dumps({
-        "alg": "none"
-    }).encode()).rstrip(b"=")
-    payload = base64.urlsafe_b64encode(
-        json.dumps(claims).encode()).rstrip(b"=")
+    header = base64.urlsafe_b64encode(json.dumps({"alg": "none"}).encode()).rstrip(b"=")
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).rstrip(b"=")
     return f"{header.decode()}.{payload.decode()}.signature"
 
 
@@ -60,15 +57,17 @@ class TestComputeTtlSeconds:
             "expires_in": 999,
             "access_token": _make_jwt({"exp": 1900}),
         }
-        with patch("sap_cloud_sdk.agentgateway._token_cache.time.time",
-                   return_value=1000.0):
+        with patch(
+            "sap_cloud_sdk.agentgateway._token_cache.time.time", return_value=1000.0
+        ):
             result = compute_ttl_seconds(token_data, fallback_ttl=300.0)
         assert result == 600
 
     def test_uses_expires_in_when_no_expires_at(self):
         """Use expires_in directly when no expires_at is present."""
-        with patch("sap_cloud_sdk.agentgateway._token_cache.time.time",
-                   return_value=1000.0):
+        with patch(
+            "sap_cloud_sdk.agentgateway._token_cache.time.time", return_value=1000.0
+        ):
             result = compute_ttl_seconds({"expires_in": 120}, fallback_ttl=300.0)
         assert result == 120
 
@@ -78,8 +77,9 @@ class TestComputeTtlSeconds:
             "access_token": _make_jwt({"exp": 1500}),
             "id_token": _make_jwt({"exp": 1700}),
         }
-        with patch("sap_cloud_sdk.agentgateway._token_cache.time.time",
-                   return_value=1000.0):
+        with patch(
+            "sap_cloud_sdk.agentgateway._token_cache.time.time", return_value=1000.0
+        ):
             result = compute_ttl_seconds(token_data, fallback_ttl=300.0)
         assert result == 500
 
@@ -89,31 +89,35 @@ class TestComputeTtlSeconds:
             "access_token": "opaque-token",
             "id_token": _make_jwt({"exp": 1400}),
         }
-        with patch("sap_cloud_sdk.agentgateway._token_cache.time.time",
-                   return_value=1000.0):
+        with patch(
+            "sap_cloud_sdk.agentgateway._token_cache.time.time", return_value=1000.0
+        ):
             result = compute_ttl_seconds(token_data, fallback_ttl=300.0)
         assert result == 400
 
     def test_uses_fallback_when_no_expiry_info(self):
         """Use fallback_ttl when no expiry metadata is present."""
-        with patch("sap_cloud_sdk.agentgateway._token_cache.time.time",
-                   return_value=1000.0):
+        with patch(
+            "sap_cloud_sdk.agentgateway._token_cache.time.time", return_value=1000.0
+        ):
             result = compute_ttl_seconds({"access_token": "opaque"}, fallback_ttl=300.0)
         assert result == 300
 
     def test_clamps_to_one_on_already_expired(self):
         """Clamp result to 1 when computed TTL would be zero or negative."""
         token_data = {"expires_at": "999"}
-        with patch("sap_cloud_sdk.agentgateway._token_cache.time.time",
-                   return_value=1000.0):
+        with patch(
+            "sap_cloud_sdk.agentgateway._token_cache.time.time", return_value=1000.0
+        ):
             result = compute_ttl_seconds(token_data, fallback_ttl=300.0)
         assert result == 1
 
     def test_no_buffer_applied(self):
         """No buffer is subtracted -- Cache.set owns the buffer."""
         token_data = {"expires_in": 60}
-        with patch("sap_cloud_sdk.agentgateway._token_cache.time.time",
-                   return_value=0.0):
+        with patch(
+            "sap_cloud_sdk.agentgateway._token_cache.time.time", return_value=0.0
+        ):
             result = compute_ttl_seconds(token_data, fallback_ttl=300.0)
         # Raw 60 s, not 60 - 30 = 30
         assert result == 60
@@ -125,16 +129,18 @@ class TestComputeTtlSecondsFromBearer:
     def test_uses_exp_from_bearer_jwt(self):
         """Parse exp from Bearer JWT and return raw TTL (no buffer)."""
         auth_header = f"Bearer {_make_jwt({'exp': 2000})}"
-        with patch("sap_cloud_sdk.agentgateway._token_cache.time.time",
-                   return_value=1250.0):
+        with patch(
+            "sap_cloud_sdk.agentgateway._token_cache.time.time", return_value=1250.0
+        ):
             result = compute_ttl_seconds_from_bearer(auth_header, fallback_ttl=300.0)
         assert result == 750
 
     def test_falls_back_when_no_exp(self):
         """Use fallback_ttl when JWT has no exp claim."""
         jwt = _make_jwt({"sub": "user"})
-        with patch("sap_cloud_sdk.agentgateway._token_cache.time.time",
-                   return_value=0.0):
+        with patch(
+            "sap_cloud_sdk.agentgateway._token_cache.time.time", return_value=0.0
+        ):
             result = compute_ttl_seconds_from_bearer(
                 f"Bearer {jwt}", fallback_ttl=300.0
             )
@@ -144,8 +150,9 @@ class TestComputeTtlSecondsFromBearer:
         """Strip 'bearer ' prefix regardless of case."""
         future_exp = 9_999_999_999
         jwt = _make_jwt({"exp": future_exp})
-        with patch("sap_cloud_sdk.agentgateway._token_cache.time.time",
-                   return_value=0.0):
+        with patch(
+            "sap_cloud_sdk.agentgateway._token_cache.time.time", return_value=0.0
+        ):
             lower = compute_ttl_seconds_from_bearer(f"bearer {jwt}", fallback_ttl=300.0)
             upper = compute_ttl_seconds_from_bearer(f"Bearer {jwt}", fallback_ttl=300.0)
         assert lower == upper
@@ -153,8 +160,9 @@ class TestComputeTtlSecondsFromBearer:
     def test_no_buffer_applied(self):
         """No buffer is subtracted -- raw TTL is returned."""
         auth_header = f"Bearer {_make_jwt({'exp': 1060})}"
-        with patch("sap_cloud_sdk.agentgateway._token_cache.time.time",
-                   return_value=1000.0):
+        with patch(
+            "sap_cloud_sdk.agentgateway._token_cache.time.time", return_value=1000.0
+        ):
             result = compute_ttl_seconds_from_bearer(auth_header, fallback_ttl=300.0)
         # Raw 60 s, not 60 - 30 = 30
         assert result == 60

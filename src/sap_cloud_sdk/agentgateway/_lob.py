@@ -52,13 +52,14 @@ from sap_cloud_sdk.agentgateway._models import (
     MCPToolFilter,
 )
 from sap_cloud_sdk.agentgateway._token_cache import (
-    _GatewayUrlCache,
     compute_ttl_seconds_from_bearer,
     user_cache_key,
 )
 from sap_cloud_sdk.agentgateway.config import DEFAULT_FALLBACK_TOKEN_TTL_SECONDS
 from sap_cloud_sdk.agentgateway.constants import (
+    CACHE_NS_LOB_SYSTEM_GATEWAY_URL,
     CACHE_NS_LOB_SYSTEM_TOKEN,
+    CACHE_NS_LOB_USER_GATEWAY_URL,
     CACHE_NS_LOB_USER_TOKEN,
 )
 from sap_cloud_sdk.core.resilience.cache._cache import Cache
@@ -179,7 +180,6 @@ def get_ias_client_id_lob() -> str:
 async def fetch_system_auth(
     tenant_subdomain: str,
     token_cache: Cache | None = None,
-    gateway_url_cache: _GatewayUrlCache | None = None,
 ) -> tuple[str, str]:
     """Fetch system-scoped auth (Phase 1 - client credentials).
 
@@ -188,10 +188,8 @@ async def fetch_system_auth(
 
     Args:
         tenant_subdomain: Tenant subdomain for multi-tenant lookup.
-        token_cache: Optional token cache used to reuse still-valid system
-            tokens.
-        gateway_url_cache: Optional cache for gateway URLs associated with the
-            cached system-token scope.
+        token_cache: Optional cache used to reuse the still-valid system token
+            and its gateway URL (both stored under the same tenant-scoped key).
 
     Returns:
         Tuple of `(raw_access_token, gateway_url)`, fetched or served from cache.
@@ -199,13 +197,11 @@ async def fetch_system_auth(
     Raises:
         MCPServerNotFoundError: If no IAS fragment or auth token is found.
     """
-    if (token_cache is None) != (gateway_url_cache is None):
-        raise ValueError(
-            "token_cache and gateway_url_cache must both be provided or both be None"
-        )
-    if token_cache and gateway_url_cache is not None:
+    if token_cache is not None:
         cached_token = token_cache.get(CACHE_NS_LOB_SYSTEM_TOKEN, tenant_subdomain)
-        cached_gateway_url = gateway_url_cache.get(tenant_subdomain)
+        cached_gateway_url = token_cache.get(
+            CACHE_NS_LOB_SYSTEM_GATEWAY_URL, tenant_subdomain
+        )
         if cached_token and cached_gateway_url:
             logger.debug("Using cached system auth for tenant '%s'", tenant_subdomain)
             return cached_token, cached_gateway_url
@@ -231,17 +227,17 @@ async def fetch_system_auth(
 
     token, gateway_url = await loop.run_in_executor(None, _fetch_system_auth_sync)
 
-    if token_cache:
+    if token_cache is not None:
+        ttl = compute_ttl_seconds_from_bearer(token, DEFAULT_FALLBACK_TOKEN_TTL_SECONDS)
         token_cache.set(
-            CACHE_NS_LOB_SYSTEM_TOKEN,
-            tenant_subdomain,
-            token,
-            ttl_seconds=compute_ttl_seconds_from_bearer(
-                token, DEFAULT_FALLBACK_TOKEN_TTL_SECONDS
-            ),
+            CACHE_NS_LOB_SYSTEM_TOKEN, tenant_subdomain, token, ttl_seconds=ttl
         )
-    if gateway_url_cache is not None:
-        gateway_url_cache[tenant_subdomain] = gateway_url
+        token_cache.set(
+            CACHE_NS_LOB_SYSTEM_GATEWAY_URL,
+            tenant_subdomain,
+            gateway_url,
+            ttl_seconds=ttl,
+        )
 
     return token, gateway_url
 
@@ -250,7 +246,6 @@ async def fetch_user_auth(
     user_token: str,
     tenant_subdomain: str,
     token_cache: Cache | None = None,
-    gateway_url_cache: _GatewayUrlCache | None = None,
 ) -> tuple[str, str]:
     """Fetch user-scoped auth (Phase 2 - token exchange).
 
@@ -261,10 +256,9 @@ async def fetch_user_auth(
     Args:
         user_token: User's JWT for principal propagation.
         tenant_subdomain: Tenant subdomain for multi-tenant lookup.
-        token_cache: Optional token cache used to reuse still-valid exchanged
-            user tokens.
-        gateway_url_cache: Optional cache for gateway URLs associated with the
-            cached user-token scope.
+        token_cache: Optional cache used to reuse the still-valid exchanged
+            user token and its gateway URL (both stored under the same
+            user-scoped key).
 
     Returns:
         Tuple of `(raw_access_token, gateway_url)`, fetched or served from cache.
@@ -273,13 +267,9 @@ async def fetch_user_auth(
         MCPServerNotFoundError: If no IAS user fragment or auth token is found.
     """
     cache_key = user_cache_key(user_token, tenant_subdomain)
-    if (token_cache is None) != (gateway_url_cache is None):
-        raise ValueError(
-            "token_cache and gateway_url_cache must both be provided or both be None"
-        )
-    if token_cache and gateway_url_cache is not None:
+    if token_cache is not None:
         cached_token = token_cache.get(CACHE_NS_LOB_USER_TOKEN, cache_key)
-        cached_gateway_url = gateway_url_cache.get(cache_key)
+        cached_gateway_url = token_cache.get(CACHE_NS_LOB_USER_GATEWAY_URL, cache_key)
         if cached_token and cached_gateway_url:
             logger.debug("Using cached user auth for tenant '%s'", tenant_subdomain)
             return cached_token, cached_gateway_url
@@ -307,17 +297,12 @@ async def fetch_user_auth(
 
     token, gateway_url = await loop.run_in_executor(None, _fetch_user_auth_sync)
 
-    if token_cache:
+    if token_cache is not None:
+        ttl = compute_ttl_seconds_from_bearer(token, DEFAULT_FALLBACK_TOKEN_TTL_SECONDS)
+        token_cache.set(CACHE_NS_LOB_USER_TOKEN, cache_key, token, ttl_seconds=ttl)
         token_cache.set(
-            CACHE_NS_LOB_USER_TOKEN,
-            cache_key,
-            token,
-            ttl_seconds=compute_ttl_seconds_from_bearer(
-                token, DEFAULT_FALLBACK_TOKEN_TTL_SECONDS
-            ),
+            CACHE_NS_LOB_USER_GATEWAY_URL, cache_key, gateway_url, ttl_seconds=ttl
         )
-    if gateway_url_cache is not None:
-        gateway_url_cache[cache_key] = gateway_url
 
     return token, gateway_url
 

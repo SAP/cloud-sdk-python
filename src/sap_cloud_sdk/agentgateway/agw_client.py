@@ -39,7 +39,6 @@ from sap_cloud_sdk.agentgateway._models import (
     MCPToolFilter,
 )
 from sap_cloud_sdk.core._tenant import _validate_tenant_subdomain
-from sap_cloud_sdk.agentgateway._token_cache import _GatewayUrlCache
 from sap_cloud_sdk.agentgateway.exceptions import AgentGatewaySDKError
 from sap_cloud_sdk.agentgateway import _fragments
 from sap_cloud_sdk.core.telemetry import Module, Operation, record_metrics
@@ -130,23 +129,28 @@ class AgentGatewayClient:
                 Required for LoB agents, ignored for Customer agents.
             config: Client configuration. Uses defaults if not provided.
             cache_config: Optional cache configuration. When provided the
-                isolation_strategy is always overridden to TENANT; AGW
-                carries the authoritative isolation anchor in the cache key.
+                isolation_strategy is always overridden per cache (TENANT for
+                system tokens, TENANT_USER for user tokens); AGW carries the
+                authoritative isolation anchor in the cache key.
             _telemetry_source: Internal telemetry source identifier. Not intended for external use.
         """
         self._tenant_subdomain = tenant_subdomain
         self._config = config or ClientConfig()
-        self._token_cache = Cache(
-            self._build_cache_config(cache_config), module=Module.AGENTGATEWAY
+        self._tenant_cache = Cache(
+            self._build_cache_config(cache_config, IsolationStrategy.TENANT),
+            module=Module.AGENTGATEWAY,
         )
-        self._gateway_url_cache = _GatewayUrlCache()
+        self._user_cache = Cache(
+            self._build_cache_config(cache_config, IsolationStrategy.TENANT_USER),
+            module=Module.AGENTGATEWAY,
+        )
         self._telemetry_source = _telemetry_source
 
     @staticmethod
-    def _build_cache_config(cache_config: CacheConfig | None) -> CacheConfig:
-        return replace(
-            cache_config or CacheConfig(), isolation_strategy=IsolationStrategy.TENANT
-        )
+    def _build_cache_config(
+        cache_config: CacheConfig | None, strategy: IsolationStrategy
+    ) -> CacheConfig:
+        return replace(cache_config or CacheConfig(), isolation_strategy=strategy)
 
     @staticmethod
     def _resolve_value(
@@ -215,7 +219,7 @@ class AgentGatewayClient:
                     get_system_token_mtls,
                     credentials,
                     self._config.timeout,
-                    self._token_cache,
+                    self._tenant_cache,
                 )
                 return AuthResult(
                     access_token=token,
@@ -232,7 +236,7 @@ class AgentGatewayClient:
                     get_system_token_mtls,
                     credentials,
                     self._config.timeout,
-                    self._token_cache,
+                    self._tenant_cache,
                 )
                 return AuthResult(
                     access_token=token,
@@ -242,8 +246,7 @@ class AgentGatewayClient:
             tenant = self._resolve_tenant_subdomain()
             token, gateway_url = await fetch_system_auth(
                 tenant,
-                token_cache=self._token_cache,
-                gateway_url_cache=self._gateway_url_cache,
+                token_cache=self._tenant_cache,
             )
             return AuthResult(access_token=token, gateway_url=gateway_url)
 
@@ -300,7 +303,7 @@ class AgentGatewayClient:
                     credentials,
                     resolved_user_token,
                     self._config.timeout,
-                    self._token_cache,
+                    self._user_cache,
                 )
                 result = AuthResult(
                     access_token=token,
@@ -322,7 +325,7 @@ class AgentGatewayClient:
                     credentials,
                     resolved_user_token,
                     self._config.timeout,
-                    self._token_cache,
+                    self._user_cache,
                 )
                 result = AuthResult(
                     access_token=token,
@@ -337,8 +340,7 @@ class AgentGatewayClient:
             token, gateway_url = await fetch_user_auth(
                 resolved_user_token,
                 tenant,
-                token_cache=self._token_cache,
-                gateway_url_cache=self._gateway_url_cache,
+                token_cache=self._user_cache,
             )
             result = AuthResult(access_token=token, gateway_url=gateway_url)
             logger.info("User auth token obtained — gateway: '%s'", result.gateway_url)
@@ -739,7 +741,8 @@ def create_client(
             Required for LoB agents, ignored for Customer agents.
         config: Client configuration. Uses defaults if not provided.
         cache_config: Optional cache configuration. The isolation_strategy
-            is always forced to TENANT regardless of what is provided.
+            is always forced per cache (TENANT for system tokens, TENANT_USER
+            for user tokens) regardless of what is provided.
         _telemetry_source: Internal telemetry source identifier. Not intended for external use.
 
     Returns:

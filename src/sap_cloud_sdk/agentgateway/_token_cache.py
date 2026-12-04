@@ -1,8 +1,8 @@
 """Token-cache helpers for Agent Gateway flows.
 
-TTL computation for system and user tokens; a small LRU cache for gateway URLs.
-Token storage is delegated to the shared Core Cache module (Cache), which
-provides the kill switch, process-wide shared backend, and thread-safe LRU.
+TTL computation for system and user tokens. Token (and gateway-URL) storage is
+delegated to the shared Core Cache module (Cache), which provides the kill
+switch, process-wide shared backend, and thread-safe LRU.
 
 Keying:
 - System tokens: `credentials.client_id` (customer) or `tenant_subdomain` (LoB).
@@ -16,7 +16,6 @@ import base64
 import hashlib
 import json
 import time
-from collections import OrderedDict
 
 
 def _parse_jwt_exp(jwt: str) -> int | None:
@@ -115,27 +114,3 @@ def user_cache_key(user_jwt: str, scope: str) -> str:
     """Derive a short, stable cache key from `(user_jwt, scope)` via sha256."""
     material = f"{user_jwt}|{scope}"
     return hashlib.sha256(material.encode()).hexdigest()[:16]
-
-
-class _GatewayUrlCache:
-    """LRU-bounded cache for gateway URLs keyed by scope key.
-
-    URLs are assumed stable for the lifetime of a client instance. Bounded to
-    avoid unbounded growth in long-lived clients serving many tenants.
-    """
-
-    def __init__(self, max_size: int = 64):
-        self._max_size = max_size
-        self._cache: OrderedDict[str, str] = OrderedDict()
-
-    def get(self, scope_key: str) -> str | None:
-        value = self._cache.get(scope_key)
-        if value is not None:
-            self._cache.move_to_end(scope_key)
-        return value
-
-    def __setitem__(self, scope_key: str, url: str) -> None:
-        self._cache[scope_key] = url
-        self._cache.move_to_end(scope_key)
-        while len(self._cache) > self._max_size:
-            self._cache.popitem(last=False)

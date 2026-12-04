@@ -1686,12 +1686,13 @@ class TestCustomerCacheIsolation:
             module=Module.AGENTGATEWAY,
         )
 
-        with patch.dict(
-            "os.environ", {"CLOUD_SDK_CACHE_DISABLED": "true"}
-        ), patch(
-            "sap_cloud_sdk.agentgateway._customer._request_token_mtls",
-            return_value={"access_token": "fresh-token", "expires_in": 300},
-        ) as mock_request:
+        with (
+            patch.dict("os.environ", {"CLOUD_SDK_CACHE_DISABLED": "true"}),
+            patch(
+                "sap_cloud_sdk.agentgateway._customer._request_token_mtls",
+                return_value={"access_token": "fresh-token", "expires_in": 300},
+            ) as mock_request,
+        ):
             get_system_token_mtls(credentials_a, timeout=60.0, token_cache=token_cache)
             get_system_token_mtls(credentials_a, timeout=60.0, token_cache=token_cache)
 

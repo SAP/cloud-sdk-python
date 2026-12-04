@@ -213,7 +213,7 @@ def mcp_tool_to_langchain(
             fields[safe] = (py_type | None, Field(default=None, **field_kwargs))
         else:
             fields[safe] = (py_type, Field(..., **field_kwargs))
-    args_schema = create_model(f"{mcp_tool.name}_args", **fields) if fields else None
+    args_schema = create_model(f"{mcp_tool.name}_args", **fields)
 
     return StructuredTool.from_function(
         coroutine=run,

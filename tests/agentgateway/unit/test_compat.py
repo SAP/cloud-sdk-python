@@ -1,6 +1,8 @@
 """Unit tests for the mcp 1.x/2.x compatibility shims."""
 
+from datetime import timedelta
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from sap_cloud_sdk.agentgateway._compat import (
     find_malformed_result_error,
@@ -8,6 +10,7 @@ from sap_cloud_sdk.agentgateway._compat import (
     make_mcp_error,
     mcp_input_schema,
     mcp_is_error,
+    mcp_read_timeout,
     mcp_server_name,
 )
 
@@ -159,3 +162,20 @@ class TestFindMalformedResultError:
         """A group with no matching AttributeError leaf returns None."""
         group = BaseExceptionGroup("eg", [ValueError("x"), RuntimeError("y")])
         assert find_malformed_result_error(group) is None
+
+
+class TestMcpReadTimeout:
+    """Tests for mcp_read_timeout across mcp 1.x and 2.x."""
+
+    def test_returns_float_on_mcp_2x(self):
+        """mcp 2.x expects float seconds."""
+        with patch("sap_cloud_sdk.agentgateway._compat._IS_MCP_V2", True):
+            result = mcp_read_timeout(120)
+            assert isinstance(result, float)
+            assert result == 120.0
+
+    def test_returns_timedelta_on_mcp_1x(self):
+        """mcp 1.x expects datetime.timedelta."""
+        with patch("sap_cloud_sdk.agentgateway._compat._IS_MCP_V2", False):
+            result = mcp_read_timeout(15.5)
+            assert result == timedelta(seconds=15.5)

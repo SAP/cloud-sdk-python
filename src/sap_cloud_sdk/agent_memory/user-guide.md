@@ -289,6 +289,7 @@ for m in memories:
 | `filters`    | `list[FilterDefinition]` \| `None` | `None`  | Substring filters on `"content"` or `"metadata"`. |
 | `limit`      | `int`                              | `50`    | Maximum number of memories to return.             |
 | `offset`     | `int`                              | `0`     | Number of memories to skip (pagination).          |
+| `order_by`   | `str` \| `None`                    | `None`  | OData `$orderby` expression (e.g. `"createTimestamp desc"`). When omitted, ordering is unspecified. |
 
 **Returns:** `list[Memory]`
 
@@ -477,6 +478,7 @@ user_messages = client.list_messages(
 | `filters`       | `list[FilterDefinition]` \| `None` | `None`  | Substring filters on `"content"` or `"metadata"`. |
 | `limit`         | `int`                              | `50`    | Maximum number of messages to return.             |
 | `offset`        | `int`                              | `0`     | Number of messages to skip (pagination).          |
+| `order_by`      | `str` \| `None`                    | `None`  | OData `$orderby` expression (e.g. `"createTimestamp desc"`). When omitted, ordering is unspecified. |
 
 **Returns:** `list[Message]`
 

@@ -12,14 +12,14 @@ Covers the behaviour added on top of the rotating token creator:
 
 The end-to-end tests drive the real ``litellm.completion`` and the real
 LiteLLM SAP provider. Only the network edges are stubbed: the OAuth token mint
-(``credentials._request_token``) and the HTTP handler ``get`` / ``post``.
+(``credentials._get_httpx_client``) and the AI Core HTTP handler
+``get`` / ``post``.
 """
 
 from __future__ import annotations
 
 import asyncio
 import os
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -32,6 +32,7 @@ from litellm.llms.custom_httpx import http_handler as _hh
 from sap_cloud_sdk.aicore import _rotation, set_aicore_config
 from sap_cloud_sdk.aicore.completion import acompletion as sdk_acompletion
 from sap_cloud_sdk.aicore.completion import completion as sdk_completion
+from tests.aicore.unit._token_stub import TokenEndpoint
 
 _ENV_VARS = (
     "AICORE_CLIENT_ID",
@@ -83,25 +84,6 @@ def _write_secret(base: Path, secret: str, instance: str = "aicore-instance") ->
 def _bump_mtime(secret_dir: Path) -> None:
     st = secret_dir.stat()
     os.utime(secret_dir, (st.st_atime + 10, st.st_mtime + 10))
-
-
-class _TokenEndpoint:
-    """Stub for ``_request_token``: one fresh token per mint, records secrets."""
-
-    def __init__(self, reject_secret: str | None = None) -> None:
-        self.reject_secret = reject_secret
-        self.secrets: list[str | None] = []
-
-    def __call__(self, *args: Any, **kwargs: Any) -> tuple[str, datetime]:
-        secret = kwargs.get("client_secret")
-        self.secrets.append(secret)
-        if self.reject_secret is not None and secret == self.reject_secret:
-            raise RuntimeError(
-                'Token request failed: {"error":"invalid_client",'
-                '"error_description":"Bad credentials"}'
-            )
-        expiry = datetime.now(timezone.utc) + timedelta(hours=12)
-        return f"Bearer {secret}-{len(self.secrets)}", expiry
 
 
 class _AiCore:
@@ -161,7 +143,7 @@ def secret_dir(tmp_path, monkeypatch):
 @pytest.fixture
 def network():
     """Stub the token mint and AI Core HTTP. Yields (token_endpoint, aicore)."""
-    endpoint = _TokenEndpoint()
+    endpoint = TokenEndpoint(token_format=lambda secret, n: f"{secret}-{n}")
     aicore = _AiCore()
 
     def _get(handler, url, *args, **kwargs):
@@ -171,7 +153,7 @@ def network():
         return aicore.post(handler, url, *args, **kwargs)
 
     with (
-        patch("litellm.llms.sap.credentials._request_token", endpoint),
+        endpoint.patch(),
         patch.object(_hh.HTTPHandler, "get", _get),
         patch.object(_hh.HTTPHandler, "post", _post),
         patch("sap_cloud_sdk.aicore.set_filtering"),
@@ -763,3 +745,101 @@ class TestConcurrency:
         assert last is not None and last.startswith("Bearer SECRET_B")
         # Shared cache: a handful of mints, not one per request (81 requests).
         assert len(endpoint.secrets) <= 10
+
+
+# ---------------------------------------------------------------------------
+# Token refresh buffer vs a 1-hour AI Core token
+# ---------------------------------------------------------------------------
+
+
+def _held_config() -> Any:
+    from litellm.llms.sap.chat.transformation import GenAIHubOrchestrationConfig
+
+    cfg = GenAIHubOrchestrationConfig()
+    cfg.run_env_setup()
+    return cfg
+
+
+class TestExpiryBuffer:
+    def test_one_hour_token_is_reused_across_requests(self, secret_dir):
+        """LiteLLM's 60-minute default buffer re-mints a 3599 s token on every
+        request. The SDK's managed buffer keeps one token for all of them."""
+        endpoint = TokenEndpoint(expires_in=3599)
+        with endpoint.patch():
+            for _ in range(5):
+                _held_config().token_creator()
+
+        assert len(endpoint.secrets) == 1
+
+    def test_token_inside_buffer_is_refreshed(self, secret_dir):
+        """A token that expires inside the buffer is replaced on the next call."""
+        endpoint = TokenEndpoint(expires_in=60)
+        with endpoint.patch():
+            cfg = _held_config()
+            cfg.token_creator()
+            cfg.token_creator()
+
+        assert len(endpoint.secrets) == 2
+
+    def test_env_override_is_used(self, secret_dir, monkeypatch):
+        monkeypatch.setenv("AICORE_TOKEN_EXPIRY_BUFFER_MINUTES", "60")
+        endpoint = TokenEndpoint(expires_in=3599)
+        with endpoint.patch():
+            cfg = _held_config()
+            cfg.token_creator()
+            cfg.token_creator()
+
+        assert len(endpoint.secrets) == 2
+
+    def test_explicit_caller_buffer_wins(self, secret_dir):
+        import litellm.llms.sap.credentials as cred
+
+        endpoint = TokenEndpoint(expires_in=3599)
+        with endpoint.patch():
+            get_token, _base, _rg = cred.get_token_creator(expiry_buffer_minutes=60)
+            get_token()
+            get_token()
+
+        assert len(endpoint.secrets) == 2
+
+    @pytest.mark.parametrize("raw", ["abc", "-1", "1.5"])
+    def test_invalid_env_value_falls_back_to_default(self, monkeypatch, raw, caplog):
+        monkeypatch.setenv("AICORE_TOKEN_EXPIRY_BUFFER_MINUTES", raw)
+        with caplog.at_level("WARNING"):
+            value = _rotation._managed_expiry_buffer_minutes()
+
+        assert value == _rotation._DEFAULT_EXPIRY_BUFFER_MINUTES
+        assert "AICORE_TOKEN_EXPIRY_BUFFER_MINUTES" in caplog.text
+
+    def test_zero_is_accepted(self, monkeypatch):
+        monkeypatch.setenv("AICORE_TOKEN_EXPIRY_BUFFER_MINUTES", "0")
+        assert _rotation._managed_expiry_buffer_minutes() == 0
+
+    def test_default_when_unset(self, monkeypatch):
+        monkeypatch.delenv("AICORE_TOKEN_EXPIRY_BUFFER_MINUTES", raising=False)
+        assert _rotation._managed_expiry_buffer_minutes() == 5
+
+    def test_unmanaged_call_keeps_provider_default_buffer(self):
+        """Explicit credentials go to the provider without an injected buffer."""
+        received: dict = {}
+
+        def _original(service_key=None, profile=None, **kwargs):
+            received.update(kwargs)
+            return (lambda: "Bearer t", "base", "rg")
+
+        _rotation._make_wrapper(_original)(service_key={"clientid": "x"})
+
+        assert "expiry_buffer_minutes" not in received
+
+    def test_unmanaged_call_forwards_explicit_buffer(self):
+        received: dict = {}
+
+        def _original(service_key=None, profile=None, **kwargs):
+            received.update(kwargs)
+            return (lambda: "Bearer t", "base", "rg")
+
+        _rotation._make_wrapper(_original)(
+            service_key={"clientid": "x"}, expiry_buffer_minutes=7
+        )
+
+        assert received["expiry_buffer_minutes"] == 7

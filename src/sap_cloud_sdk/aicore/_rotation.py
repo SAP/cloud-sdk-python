@@ -22,7 +22,10 @@ Detection and caching:
     :func:`invalidate_cached_tokens` (called by the reactive backstops on an
     AI Core 401). Token creators are shared per credential generation, because
     LiteLLM builds a new SAP config per request and would otherwise mint a new
-    OAuth token every time. A detected rotation also refreshes ``AICORE_*`` in
+    OAuth token every time. Managed token creators use a 5-minute refresh
+    buffer (``AICORE_TOKEN_EXPIRY_BUFFER_MINUTES``) instead of LiteLLM's
+    60-minute default, which would re-mint a 1-hour AI Core token on every
+    request. A detected rotation also refreshes ``AICORE_*`` in
     ``os.environ``.
 
 Coverage:
@@ -80,6 +83,14 @@ _NON_DIRECT_MODE_ENVS: Tuple[str, ...] = (
 # directory mtime does not move on update, and a missed swap. A re-read is a
 # few small local file reads; a rebuild happens only if the credential changed.
 _RECHECK_INTERVAL_SECONDS = 60.0
+
+# Refresh buffer for SDK-managed token creators. LiteLLM's default is 60
+# minutes, which is at least the full lifetime of a 1-hour AI Core token
+# (``expires_in`` 3599 s): every request would then mint a new token. Five
+# minutes still refreshes well before expiry. Override with
+# ``AICORE_TOKEN_EXPIRY_BUFFER_MINUTES``.
+_DEFAULT_EXPIRY_BUFFER_MINUTES = 5
+_EXPIRY_BUFFER_ENV = "AICORE_TOKEN_EXPIRY_BUFFER_MINUTES"
 
 TokenCreator = Callable[[], str]
 # (get_token, base_url, resource_group) — the real get_token_creator contract.
@@ -515,25 +526,57 @@ def _is_managed_call(service_key: object, overrides: Dict[str, object]) -> bool:
     return True
 
 
+def _managed_expiry_buffer_minutes() -> int:
+    """Refresh buffer for SDK-managed token creators, in minutes.
+
+    Reads ``AICORE_TOKEN_EXPIRY_BUFFER_MINUTES``. A missing, non-integer or
+    negative value falls back to ``_DEFAULT_EXPIRY_BUFFER_MINUTES``.
+    """
+    raw = os.environ.get(_EXPIRY_BUFFER_ENV, "").strip()
+    if not raw:
+        return _DEFAULT_EXPIRY_BUFFER_MINUTES
+    try:
+        value = int(raw)
+    except ValueError:
+        value = -1
+    if value < 0:
+        logger.warning(
+            "AI Core rotation: ignoring invalid %s, using %d minutes",
+            _EXPIRY_BUFFER_ENV,
+            _DEFAULT_EXPIRY_BUFFER_MINUTES,
+        )
+        return _DEFAULT_EXPIRY_BUFFER_MINUTES
+    return value
+
+
 def _make_wrapper(
     original: Callable[..., FactoryResult],
 ) -> Callable[..., FactoryResult]:
+    def passthrough(
+        service_key: object,
+        profile: Optional[str],
+        timeout: float,
+        expiry_buffer_minutes: Optional[int],
+        overrides: Dict[str, object],
+    ) -> FactoryResult:
+        # Leave the provider's own default in place unless the caller set one.
+        extra: Dict[str, object] = dict(overrides)
+        if expiry_buffer_minutes is not None:
+            extra["expiry_buffer_minutes"] = expiry_buffer_minutes
+        return original(service_key, profile, timeout=timeout, **extra)
+
     @functools.wraps(original)
     def wrapper(
         service_key: object = None,
         profile: Optional[str] = None,
         *,
         timeout: float = 30.0,
-        expiry_buffer_minutes: int = 60,
+        expiry_buffer_minutes: Optional[int] = None,
         **overrides: object,
     ) -> FactoryResult:
         if not _is_managed_call(service_key, overrides):
-            return original(
-                service_key,
-                profile,
-                timeout=timeout,
-                expiry_buffer_minutes=expiry_buffer_minutes,
-                **overrides,
+            return passthrough(
+                service_key, profile, timeout, expiry_buffer_minutes, overrides
             )
 
         instance_name = get_configured_instance_name()
@@ -541,13 +584,16 @@ def _make_wrapper(
         if snapshot is None:
             # No manageable client_secret (transparent TLS / cert auth): the
             # original factory already handles these correctly.
-            return original(
-                service_key,
-                profile,
-                timeout=timeout,
-                expiry_buffer_minutes=expiry_buffer_minutes,
-                **overrides,
+            return passthrough(
+                service_key, profile, timeout, expiry_buffer_minutes, overrides
             )
+
+        # An explicit buffer from the caller wins; otherwise use the SDK's.
+        buffer_minutes = (
+            expiry_buffer_minutes
+            if expiry_buffer_minutes is not None
+            else _managed_expiry_buffer_minutes()
+        )
 
         def build_uncached(creds: Dict[str, str]) -> FactoryResult:
             # Pass every field explicitly: the SAP provider resolves credentials
@@ -556,13 +602,13 @@ def _make_wrapper(
                 None,
                 profile,
                 timeout=timeout,
-                expiry_buffer_minutes=expiry_buffer_minutes,
+                expiry_buffer_minutes=buffer_minutes,
                 **creds,
             )
 
         def cache_key(creds: Dict[str, str]) -> _DelegateKey:
             auth = _auth_key(creds) or ("", "", "")
-            return (auth, profile, float(timeout), int(expiry_buffer_minutes))
+            return (auth, profile, float(timeout), int(buffer_minutes))
 
         def build(creds: Dict[str, str]) -> TokenCreator:
             return _cached_delegate(cache_key(creds), lambda: build_uncached(creds)[0])
@@ -580,12 +626,8 @@ def _make_wrapper(
                 "falling back to the original factory",
                 type(exc).__name__,
             )
-            return original(
-                service_key,
-                profile,
-                timeout=timeout,
-                expiry_buffer_minutes=expiry_buffer_minutes,
-                **overrides,
+            return passthrough(
+                service_key, profile, timeout, expiry_buffer_minutes, overrides
             )
 
         _note_generation(instance_name, _auth_key(snapshot))

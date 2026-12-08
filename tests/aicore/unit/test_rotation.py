@@ -1,7 +1,7 @@
 """Unit tests for automatic AI Core credential rotation (``_rotation``).
 
 These exercise the REAL LiteLLM SAP provider (``litellm.llms.sap``) — only the
-network token mint (``_request_token``) is stubbed, so the token creator, the
+OAuth token endpoint (``credentials._get_httpx_client``) is stubbed, so the token creator, the
 ``GenAIHubOrchestrationConfig`` and the factory resolution are the library's own
 code. This is what proves a *held* config instance self-heals on rotation.
 """
@@ -15,6 +15,7 @@ from unittest.mock import patch
 import pytest
 
 from sap_cloud_sdk.aicore import _rotation, set_aicore_config
+from tests.aicore.unit._token_stub import TokenEndpoint
 
 
 # ---------------------------------------------------------------------------
@@ -43,30 +44,9 @@ def _bump_mtime(secret_dir: Path) -> None:
     os.utime(secret_dir, (st.st_atime + 10, st.st_mtime + 10))
 
 
-class _FakeTokenEndpoint:
-    """Stub for ``credentials._request_token`` that echoes the secret it is given
-    and can be told to reject a specific (stale) secret with ``invalid_client``.
-    """
-
-    def __init__(self, reject_secret: str | None = None) -> None:
-        self.reject_secret = reject_secret
-        self.calls: list[str | None] = []
-
-    def __call__(self, *args, **kwargs):
-        from datetime import datetime, timedelta, timezone
-
-        client_secret = kwargs.get("client_secret")
-        if client_secret is None and len(args) >= 4:
-            client_secret = args[3]
-        self.calls.append(client_secret)
-        if self.reject_secret is not None and client_secret == self.reject_secret:
-            # Mirrors the real wrapping in credentials._request_token.
-            raise RuntimeError(
-                'Token request failed: {"error":"invalid_client",'
-                '"error_description":"Bad credentials"}'
-            )
-        expiry = datetime.now(timezone.utc) + timedelta(hours=12)
-        return f"Bearer tok-{client_secret}", expiry
+def _FakeTokenEndpoint(reject_secret: str | None = None) -> TokenEndpoint:
+    """Token endpoint stub that echoes the secret (``tok-<secret>``)."""
+    return TokenEndpoint(reject_secret=reject_secret)
 
 
 @pytest.fixture
@@ -177,7 +157,7 @@ class TestHeldInstanceSelfHeals:
         mounted file + mtime change — no rebuild, no restart."""
         secret_dir = configured
         fake = _FakeTokenEndpoint()
-        with patch("litellm.llms.sap.credentials._request_token", fake):
+        with fake.patch():
             cfg = _build_sap_config()
             assert isinstance(cfg.token_creator, _rotation._RotatingTokenCreator)
             assert cfg.token_creator() == "Bearer tok-SECRET_A"
@@ -195,7 +175,7 @@ class TestHeldInstanceSelfHeals:
         secret_dir = configured
         # Endpoint rejects the OLD secret, accepts anything else.
         fake = _FakeTokenEndpoint(reject_secret="SECRET_A")
-        with patch("litellm.llms.sap.credentials._request_token", fake):
+        with fake.patch():
             cfg = _build_sap_config()
 
             # Rotate file content WITHOUT bumping mtime, so the cheap path keeps
@@ -204,14 +184,14 @@ class TestHeldInstanceSelfHeals:
 
             assert cfg.token_creator() == "Bearer tok-SECRET_B"
             # OLD rejected once, then NEW accepted.
-            assert fake.calls == ["SECRET_A", "SECRET_B"]
+            assert fake.secrets == ["SECRET_A", "SECRET_B"]
 
     def test_reactive_second_failure_propagates(self, configured):
         """A genuinely invalid credential (no generation change) is not retried
         forever — the failure propagates."""
         secret_dir = configured
         fake = _FakeTokenEndpoint(reject_secret="SECRET_A")
-        with patch("litellm.llms.sap.credentials._request_token", fake):
+        with fake.patch():
             cfg = _build_sap_config()
             # Do NOT rotate: the re-read sees the same (bad) secret → propagate.
             with pytest.raises(Exception):
@@ -228,7 +208,7 @@ class TestOwnership:
         import litellm.llms.sap.credentials as cred
 
         fake = _FakeTokenEndpoint()
-        with patch("litellm.llms.sap.credentials._request_token", fake):
+        with fake.patch():
             get_token, _base, _rg = cred.get_token_creator(
                 service_key={
                     "clientid": "x",
@@ -243,7 +223,7 @@ class TestOwnership:
         import litellm.llms.sap.credentials as cred
 
         fake = _FakeTokenEndpoint()
-        with patch("litellm.llms.sap.credentials._request_token", fake):
+        with fake.patch():
             get_token, _base, _rg = cred.get_token_creator(
                 client_id="x",
                 client_secret="y",

@@ -148,6 +148,15 @@ on every `litellm.completion` call. The SDK shares one token creator per
 credential generation, so requests reuse the cached bearer token instead of
 minting a new OAuth token every time. A rotation replaces the cached creator.
 
+**Token refresh buffer.** An AI Core token lives about one hour
+(`expires_in` 3599 s). LiteLLM's default refresh buffer is 60 minutes, so with
+that default every request would mint a new token. For the SDK-managed
+credential path the SDK uses a 5-minute buffer instead: a token is reused until
+5 minutes before it expires. Set `AICORE_TOKEN_EXPIRY_BUFFER_MINUTES` to change
+it (a non-negative integer; an invalid value falls back to 5). A caller that
+passes `expiry_buffer_minutes` explicitly keeps its own value, and calls with
+explicit credentials keep LiteLLM's default.
+
 **Environment kept in sync.** When a rotation is detected, `AICORE_*` in
 `os.environ` is refreshed from the mounted secret, so code that reads the
 environment directly does not keep the old secret.

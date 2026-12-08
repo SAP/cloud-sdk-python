@@ -368,12 +368,15 @@ def _reload_proactive(instance_name: str = "aicore-instance") -> None:
 
 @record_metrics(Module.AICORE, Operation.AICORE_REACTIVE_RELOAD)
 def _reload_reactive() -> None:
-    from ._rotation import get_configured_instance_name
+    from ._rotation import get_configured_instance_name, invalidate_cached_tokens
 
     # Preserve the instance name the SDK was configured with — calling
     # set_aicore_config() with no argument would silently fall back to the
     # default instance and drop a custom one.
     set_aicore_config(instance_name=get_configured_instance_name())
+    # AI Core rejected the request: drop cached bearer tokens so the retry
+    # (and every held model) mints a fresh token from the current credential.
+    invalidate_cached_tokens()
 
 
 def watch_aicore_config(
@@ -467,7 +470,7 @@ def patch_litellm_for_credential_rotation() -> None:
     """
     import litellm as _litellm
 
-    from ._rotation import _is_auth_failure
+    from ._rotation import _is_auth_rejection
 
     if getattr(_litellm, "_sap_aicore_patched", False):
         return
@@ -485,7 +488,7 @@ def patch_litellm_for_credential_rotation() -> None:
             # A rotated secret surfaces as invalid_client nested inside an
             # APIConnectionError, not as AuthenticationError. Only reload+retry
             # when the chain carries the stale-credential signature.
-            if not _is_auth_failure(exc):
+            if not _is_auth_rejection(exc):
                 raise
             _reload_reactive()
             return _orig_completion(*args, **kwargs)
@@ -497,7 +500,7 @@ def patch_litellm_for_credential_rotation() -> None:
             _reload_reactive()
             return await _orig_acompletion(*args, **kwargs)
         except _litellm.APIConnectionError as exc:
-            if not _is_auth_failure(exc):
+            if not _is_auth_rejection(exc):
                 raise
             _reload_reactive()
             return await _orig_acompletion(*args, **kwargs)

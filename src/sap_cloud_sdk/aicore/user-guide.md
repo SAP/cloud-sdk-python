@@ -127,17 +127,56 @@ captures its token creator once per instance and never re-reads the environment
 afterwards. Reloading `os.environ` therefore cannot heal a model that is already
 built; returning a *rotating* token creator from the factory does.
 
+**How a rotation is detected.** The token creator re-reads the managed
+credential when any of these happens:
+
+| Signal | When it fires |
+| --- | --- |
+| Secret directory mtime change | Kubelet swaps a projected/secret volume (normal BTP rotation) |
+| Periodic re-read (every 60 s) | Env-refreshed deployments, filesystems whose directory mtime does not move, a missed swap |
+| `invalid_client` on the token mint | The cached credential is rejected while minting a token |
+| HTTP 401 from AI Core on a request | A cached bearer token is no longer accepted (handled by the `completion` wrapper and the global patch) |
+
+It rebuilds the token creator only when the credential changed. A 401 always
+drops the cached tokens and retries once with a freshly minted token. A
+credential that is still rejected after that raises, so it is never retried in
+a loop. HTTP 403 is not retried: it means "not allowed", and a new token from
+the same credential does not change that.
+
+**One token per credential, not per request.** LiteLLM builds a new SAP config
+on every `litellm.completion` call. The SDK shares one token creator per
+credential generation, so requests reuse the cached bearer token instead of
+minting a new OAuth token every time. A rotation replaces the cached creator.
+
+**Environment kept in sync.** When a rotation is detected, `AICORE_*` in
+`os.environ` is refreshed from the mounted secret, so code that reads the
+environment directly does not keep the old secret.
+
 **Coverage:** litellm, pydantic-ai, LangChain (`ChatLiteLLM`) and LangGraph —
 they all route through the same SAP provider, so the single hook covers them.
+
+**Call order.** Call `set_aicore_config()` once at startup, **before** you
+build models, embeddings, agents or graphs. A LiteLLM embedding config resolves
+its token creator when it is constructed, so an object built before the hook
+is installed keeps the provider's original, non-rotating token creator.
 
 **Requirements and limits:**
 
 - The new secret must be **readable in-process** — a projected secret volume
   (atomic symlink swap) or a refreshed env var. `subPath` mounts and env-only
   deployments are not updatable in place and still need a restart.
+- **Keep the old binding valid while the new one propagates.** The kubelet
+  needs up to about a minute (its sync period plus the cache TTL) to update a
+  mounted secret. If the BTP Service Operator deletes the old binding before
+  that, requests fail until the new secret arrives. Keep
+  `credentialsRotationPolicy.rotatedBindingTTL` well above that delay (the
+  default `24h` is fine).
 - Covers **client-secret rotation of the same binding**. `base_url` /
   `resource_group` are treated as stable; switching to a different destination
   is a reconfiguration, not a rotation.
+- **One managed instance per process.** The hook follows the instance name of
+  the last `set_aicore_config()` call. A process that talks to two AI Core
+  instances should pass explicit credentials for the second one.
 - Calls that pass an explicit `service_key` or explicit credential overrides
   (or set `AICORE_SERVICE_KEY` / `litellm.sap_service_key`) are left untouched —
   the SDK only manages its own credential path.
@@ -154,12 +193,14 @@ they all route through the same SAP provider, so the single hook covers them.
 ### Optional backstops
 
 These remain available for callers that bypass the SAP provider token path
-(e.g. custom HTTP clients). Most agents no longer need them.
+(e.g. custom HTTP clients), and they add the HTTP 401 retry on top of the
+automatic hook.
 
 **Reactive reload (completion wrapper).** `sap_cloud_sdk.aicore.completion` /
-`acompletion` catch a stale-credential rejection — `AuthenticationError` *and*
-the nested `APIConnectionError`/`invalid_client` seen in production — reload via
-`set_aicore_config()`, and retry once.
+`acompletion` catch a stale-credential rejection — `AuthenticationError`, the
+nested `APIConnectionError`/`invalid_client` seen in production, and an AI Core
+HTTP 401 (which the SAP provider wraps in an `APIConnectionError`). They reload
+via `set_aicore_config()`, drop every cached bearer token, and retry once.
 
 ```python
 from sap_cloud_sdk.aicore import completion, set_aicore_config
@@ -183,9 +224,10 @@ watch_aicore_config(stop_event=_stop)
 ```
 
 **Global litellm patch.** `patch_litellm_for_credential_rotation()` wraps
-`litellm.completion` / `acompletion` for every caller in the process. Note that,
-unlike the automatic hook, a reload+retry here cannot heal a config instance
-that already captured its token creator. Idempotent; call once at startup.
+`litellm.completion` / `acompletion` for every caller in the process, with the
+same retry rules as the completion wrapper. Use it when your framework calls
+`litellm.completion` directly (for example LangChain `ChatLiteLLM`), so an AI
+Core 401 on a cached token also heals there. Idempotent; call once at startup.
 
 ```python
 from sap_cloud_sdk.aicore import (

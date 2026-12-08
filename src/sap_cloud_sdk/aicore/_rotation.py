@@ -15,6 +15,16 @@ Why hook the factory instead of reloading ``os.environ``:
     makes every token mint re-read the SDK's managed source, so an already-held
     model / graph / agent self-heals on its next request.
 
+Detection and caching:
+    A rotating creator re-reads the credential on a secret directory mtime
+    change, at most every ``_RECHECK_INTERVAL_SECONDS``, on an
+    ``invalid_client`` token-mint rejection, and after
+    :func:`invalidate_cached_tokens` (called by the reactive backstops on an
+    AI Core 401). Token creators are shared per credential generation, because
+    LiteLLM builds a new SAP config per request and would otherwise mint a new
+    OAuth token every time. A detected rotation also refreshes ``AICORE_*`` in
+    ``os.environ``.
+
 Coverage:
     litellm, and everything that funnels through it — pydantic-ai
     (``pydantic_ai_litellm``), LangChain (``langchain_litellm.ChatLiteLLM``)
@@ -45,9 +55,11 @@ Deliberate limits (documented so they are not over-claimed):
 from __future__ import annotations
 
 import functools
+import hashlib
 import logging
 import os
 import threading
+import time
 from typing import Callable, Dict, Optional, Tuple
 
 logger = logging.getLogger(__name__)
@@ -62,6 +74,12 @@ _NON_DIRECT_MODE_ENVS: Tuple[str, ...] = (
     "AICORE_PROXY_URL",
     "AICORE_DESTINATION_NAME",
 )
+
+# Maximum time between two credential re-reads even when the secret directory
+# mtime does not change. Covers env-refreshed deployments, filesystems whose
+# directory mtime does not move on update, and a missed swap. A re-read is a
+# few small local file reads; a rebuild happens only if the credential changed.
+_RECHECK_INTERVAL_SECONDS = 60.0
 
 TokenCreator = Callable[[], str]
 # (get_token, base_url, resource_group) — the real get_token_creator contract.
@@ -86,6 +104,89 @@ _state_lock = threading.Lock()
 _installed = False
 _original_factory: Optional[Callable[..., FactoryResult]] = None
 _configured_instance = "aicore-instance"
+
+# Shared token-creator cache. LiteLLM builds a fresh SAP config (and therefore
+# calls ``get_token_creator``) on every ``litellm.completion`` call. Without a
+# shared cache each request would mint a new OAuth token. Delegates are keyed by
+# credential generation plus the factory options, so every config instance of
+# the same generation shares one LiteLLM token cache. Only the current
+# generation is kept: a rotation drops the delegates of the old one.
+_DelegateKey = Tuple[Tuple[str, str, str], Optional[str], float, int]
+_delegate_cache: Dict[_DelegateKey, TokenCreator] = {}
+# Bumped by :func:`invalidate_cached_tokens`. Each rotating creator compares it
+# with the value it last saw and re-reads the credential when it changed.
+_invalidation_generation = 0
+# Factory-side snapshot cache: (instance, secret dir mtime, read time, snapshot).
+# The factory runs on every LiteLLM request, so it reuses the last read while
+# the mtime is unchanged and the read is younger than the recheck interval.
+_snapshot_cache: Optional[Tuple[str, float, float, Optional[Dict[str, str]]]] = None
+# Credential generation last written to ``os.environ`` (see _note_generation).
+_env_generation: Optional[Tuple[str, str, str]] = None
+
+
+def _note_generation(instance_name: str, key: Optional[Tuple[str, str, str]]) -> None:
+    """Sync ``os.environ`` the first time a new credential generation is seen.
+
+    A rotation can be observed either by a held rotating creator or by the
+    factory wrapper (LiteLLM builds a new SAP config per request), so both
+    report here and the environment is refreshed exactly once per generation.
+    """
+    global _env_generation
+    if key is None:
+        return
+    with _state_lock:
+        if key == _env_generation:
+            return
+        previous = _env_generation
+        _env_generation = key
+    if previous is not None:
+        _sync_environ(instance_name)
+        logger.warning(
+            "AI Core credential change detected — token creator refreshed "
+            "without restart"
+        )
+
+
+def invalidate_cached_tokens() -> None:
+    """Drop every cached AI Core token creator (and so its cached bearer token).
+
+    Called by the reactive backstops when AI Core rejects a request with an
+    authentication error. A cached bearer token can be rejected even though
+    the token mint itself still works (for example when the old binding is
+    deleted before the token expires). Invalidation makes every held rotating
+    creator re-read the managed credential and mint a fresh token on its next
+    call.
+    """
+    global _invalidation_generation, _snapshot_cache
+    with _state_lock:
+        _delegate_cache.clear()
+        _snapshot_cache = None
+        _invalidation_generation += 1
+
+
+def _current_invalidation_generation() -> int:
+    with _state_lock:
+        return _invalidation_generation
+
+
+def _cached_delegate(
+    key: _DelegateKey, build: Callable[[], TokenCreator]
+) -> TokenCreator:
+    """Return the shared delegate for ``key``, building it on first use."""
+    with _state_lock:
+        delegate = _delegate_cache.get(key)
+        if delegate is not None:
+            return delegate
+    built = build()
+    with _state_lock:
+        existing = _delegate_cache.get(key)
+        if existing is not None:
+            return existing
+        # Keep only the current credential generation.
+        for stale in [k for k in _delegate_cache if k[0] != key[0]]:
+            del _delegate_cache[stale]
+        _delegate_cache[key] = built
+        return built
 
 
 def set_configured_instance_name(name: str) -> None:
@@ -125,6 +226,38 @@ def _is_auth_failure(exc: BaseException) -> bool:
         depth += 1
         low = str(cur).lower()
         if "invalid_client" in low or "bad credentials" in low:
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+def _is_auth_rejection(exc: BaseException) -> bool:
+    """True if AI Core rejected the request because of its credential.
+
+    Wider than :func:`_is_auth_failure`: it also matches an HTTP 401 anywhere
+    in the chain. The SAP provider maps an inference 401 (a bearer token that
+    AI Core no longer accepts) to ``APIConnectionError`` with status 500, and
+    keeps the real 401 only in the cause chain::
+
+        APIConnectionError(500) -> OpenAIError(401) -> HTTPStatusError(401)
+
+    Used by the reactive backstops, which retry once after dropping every
+    cached token. 403 is not matched: it means "not allowed", and a new token
+    from the same credential does not change that.
+    """
+    if _is_auth_failure(exc):
+        return True
+    seen: set[int] = set()
+    cur: Optional[BaseException] = exc
+    depth = 0
+    while cur is not None and id(cur) not in seen and depth < 10:
+        seen.add(id(cur))
+        depth += 1
+        status = getattr(cur, "status_code", None)
+        response = getattr(cur, "response", None)
+        if status is None and response is not None:
+            status = getattr(response, "status_code", None)
+        if status == 401:
             return True
         cur = cur.__cause__ or cur.__context__
     return False
@@ -178,6 +311,10 @@ def _read_managed_snapshot(instance_name: str) -> Optional[Dict[str, str]]:
         return None
 
     auth_url = _get_secret("AICORE_AUTH_URL", "url", instance_name=instance_name)
+    if auth_url and not auth_url.endswith("/oauth/token"):
+        # Same normalisation as ``_configure_direct_mode`` so a file-backed and
+        # an env-backed read of one credential produce the same generation key.
+        auth_url = auth_url.rstrip("/") + "/oauth/token"
     base_url = _get_aicore_base_url(instance_name)
     resource_group = _get_secret(
         "AICORE_RESOURCE_GROUP", default="default", instance_name=instance_name
@@ -196,18 +333,73 @@ def _read_managed_snapshot(instance_name: str) -> Optional[Dict[str, str]]:
     return snapshot
 
 
+def _factory_snapshot(instance_name: str) -> Optional[Dict[str, str]]:
+    """Managed snapshot for the factory wrapper, cached between requests.
+
+    Re-reads when the instance or the secret directory mtime changed, or when
+    the cached read is older than ``_RECHECK_INTERVAL_SECONDS``. The routing
+    mode (transparent TLS, proxy, destination) is checked on every call because
+    it is a cheap env lookup and must never be served from a stale cache.
+    """
+    global _snapshot_cache
+    from sap_cloud_sdk.aicore import _is_transparent_tls
+
+    if _is_transparent_tls() or any(os.environ.get(n) for n in _NON_DIRECT_MODE_ENVS):
+        return None
+    mtime = _secret_dir_mtime(instance_name)
+    now = time.monotonic()
+    with _state_lock:
+        cached = _snapshot_cache
+    if (
+        cached is not None
+        and cached[0] == instance_name
+        and cached[1] == mtime
+        and now - cached[2] < _RECHECK_INTERVAL_SECONDS
+    ):
+        return dict(cached[3]) if cached[3] is not None else None
+    snapshot = _read_managed_snapshot(instance_name)
+    with _state_lock:
+        _snapshot_cache = (instance_name, mtime, now, snapshot)
+    return dict(snapshot) if snapshot is not None else None
+
+
+def _sync_environ(instance_name: str) -> None:
+    """Write the rotated credential back to ``os.environ`` (best-effort).
+
+    Keeps ``AICORE_*`` consistent with the mounted secret, so code that reads
+    the environment directly (other libraries, subprocesses, a later env
+    fallback in ``_get_secret``) does not keep using the old secret.
+    """
+    try:
+        from sap_cloud_sdk.aicore import _configure_direct_mode
+
+        _configure_direct_mode(instance_name)
+    except Exception as exc:
+        logger.warning(
+            "AI Core rotation: could not refresh AICORE_* environment (%s)",
+            type(exc).__name__,
+        )
+
+
+def _secret_digest(secret: str) -> str:
+    """One-way digest of the secret, so cache keys never hold the raw value."""
+    return hashlib.sha256(secret.encode("utf-8")).hexdigest()
+
+
 def _auth_key(snapshot: Optional[Dict[str, str]]) -> Optional[Tuple[str, str, str]]:
     """Identity of a credential generation for change detection.
 
     Secret is the rotated field; id/auth_url are included so an id or token-URL
     change is also detected. ``base_url`` / ``resource_group`` are intentionally
-    excluded — they identify the binding, not the generation.
+    excluded — they identify the binding, not the generation. The secret is
+    stored as a SHA-256 digest: the key lives in module state and must not
+    expose the credential through a ``repr``, a debugger or a crash dump.
     """
     if snapshot is None:
         return None
     return (
         snapshot.get("client_id", ""),
-        snapshot.get("client_secret", ""),
+        _secret_digest(snapshot.get("client_secret", "")),
         snapshot.get("auth_url", ""),
     )
 
@@ -216,10 +408,18 @@ class _RotatingTokenCreator:
     """A ``get_token`` callable that re-reads the managed credential and rebuilds
     the underlying LiteLLM token creator whenever the credential changes.
 
-    Cheap path: when the secret directory mtime is unchanged we call the cached
-    delegate directly (which itself caches the bearer token with LiteLLM's own
-    TTL). A rotation (mtime change) or a stale-credential OAuth rejection forces
-    a re-read and, if the generation differs, a rebuild + one extra token mint.
+    Cheap path: when the secret directory mtime and the invalidation generation
+    are unchanged, the cached delegate is called directly. The delegate caches
+    the bearer token with LiteLLM's own TTL and is shared by every creator of
+    the same credential generation. These events force a re-read:
+
+    * a secret directory mtime change (proactive rotation);
+    * more than ``_RECHECK_INTERVAL_SECONDS`` since the last re-read;
+    * :func:`invalidate_cached_tokens` (AI Core rejected a request);
+    * an ``invalid_client`` rejection of the token mint (reactive rotation).
+
+    A rebuild happens only when the credential generation changed, or on an
+    invalidation, which always mints a fresh token.
     """
 
     def __init__(
@@ -235,11 +435,22 @@ class _RotatingTokenCreator:
         self._key = _auth_key(initial_snapshot)
         self._delegate: Optional[TokenCreator] = initial_delegate
         self._mtime = _secret_dir_mtime(instance_name)
+        self._seen_generation = _current_invalidation_generation()
+        self._last_check = time.monotonic()
 
     def __call__(self) -> str:
         with self._lock:
             mtime = _secret_dir_mtime(self._instance_name)
-            if self._delegate is None or mtime != self._mtime:
+            generation = _current_invalidation_generation()
+            now = time.monotonic()
+            if generation != self._seen_generation:
+                self._seen_generation = generation
+                self._refresh(mtime, force=True)
+            elif (
+                self._delegate is None
+                or mtime != self._mtime
+                or now - self._last_check >= _RECHECK_INTERVAL_SECONDS
+            ):
                 self._refresh(mtime)
 
             delegate = self._delegate
@@ -263,21 +474,22 @@ class _RotatingTokenCreator:
                 self._delegate = self._build(snapshot)
                 self._key = new_key
                 self._mtime = _secret_dir_mtime(self._instance_name)
+                _note_generation(self._instance_name, new_key)
                 return self._delegate()
 
-    def _refresh(self, mtime: float) -> None:
+    def _refresh(self, mtime: float, force: bool = False) -> None:
         snapshot = _read_managed_snapshot(self._instance_name)
         self._mtime = mtime
+        self._last_check = time.monotonic()
         if snapshot is None:
             return  # keep the current delegate (nothing manageable to swap to)
         new_key = _auth_key(snapshot)
-        if self._delegate is None or new_key != self._key:
+        changed = new_key != self._key
+        if force or changed or self._delegate is None:
             self._delegate = self._build(snapshot)
             self._key = new_key
-            logger.warning(
-                "AI Core credential change detected — token creator refreshed "
-                "without restart"
-            )
+        if changed:
+            _note_generation(self._instance_name, new_key)
 
 
 def _is_managed_call(service_key: object, overrides: Dict[str, object]) -> bool:
@@ -325,7 +537,7 @@ def _make_wrapper(
             )
 
         instance_name = get_configured_instance_name()
-        snapshot = _read_managed_snapshot(instance_name)
+        snapshot = _factory_snapshot(instance_name)
         if snapshot is None:
             # No manageable client_secret (transparent TLS / cert auth): the
             # original factory already handles these correctly.
@@ -337,26 +549,29 @@ def _make_wrapper(
                 **overrides,
             )
 
-        def build(creds: Dict[str, str]) -> TokenCreator:
+        def build_uncached(creds: Dict[str, str]) -> FactoryResult:
             # Pass every field explicitly: the SAP provider resolves credentials
             # first-source-wins, so a partial kwargs source would drop the rest.
-            get_token, _base, _rg = original(
+            return original(
                 None,
                 profile,
                 timeout=timeout,
                 expiry_buffer_minutes=expiry_buffer_minutes,
                 **creds,
             )
-            return get_token
+
+        def cache_key(creds: Dict[str, str]) -> _DelegateKey:
+            auth = _auth_key(creds) or ("", "", "")
+            return (auth, profile, float(timeout), int(expiry_buffer_minutes))
+
+        def build(creds: Dict[str, str]) -> TokenCreator:
+            return _cached_delegate(cache_key(creds), lambda: build_uncached(creds)[0])
 
         try:
-            get_token, base_url, resource_group = original(
-                None,
-                profile,
-                timeout=timeout,
-                expiry_buffer_minutes=expiry_buffer_minutes,
-                **snapshot,
-            )
+            # Validates the snapshot and resolves base_url / resource_group the
+            # same way the provider does. No network call happens here.
+            _tok, base_url, resource_group = build_uncached(snapshot)
+            get_token = _cached_delegate(cache_key(snapshot), lambda: _tok)
         except Exception as exc:
             # Log the exception type only: the provider's message is outside the
             # SDK's control and must not be allowed to leak credential material.
@@ -373,10 +588,24 @@ def _make_wrapper(
                 **overrides,
             )
 
+        _note_generation(instance_name, _auth_key(snapshot))
         rotating = _RotatingTokenCreator(instance_name, build, snapshot, get_token)
         return rotating, base_url, resource_group
 
     return wrapper
+
+
+def _seed_env_generation(instance_name: str) -> None:
+    """Record the generation ``set_aicore_config`` just wrote to the env."""
+    global _env_generation, _snapshot_cache
+    with _state_lock:
+        _snapshot_cache = None
+    try:
+        key = _auth_key(_read_managed_snapshot(instance_name))
+    except Exception:
+        key = None
+    with _state_lock:
+        _env_generation = key
 
 
 def install_litellm_rotation(instance_name: str) -> bool:
@@ -389,6 +618,7 @@ def install_litellm_rotation(instance_name: str) -> bool:
     global _installed, _original_factory
 
     set_configured_instance_name(instance_name)
+    _seed_env_generation(instance_name)
 
     with _state_lock:
         if _installed:
@@ -434,6 +664,7 @@ def install_litellm_rotation(instance_name: str) -> bool:
 def _reset_for_testing() -> None:
     """Restore the original factory and clear module state (tests only)."""
     global _installed, _original_factory, _configured_instance
+    global _invalidation_generation, _env_generation, _snapshot_cache
     if _original_factory is not None:
         try:
             from litellm.llms.sap import credentials as _cred
@@ -449,3 +680,7 @@ def _reset_for_testing() -> None:
         _installed = False
         _original_factory = None
         _configured_instance = "aicore-instance"
+        _delegate_cache.clear()
+        _invalidation_generation = 0
+        _env_generation = None
+        _snapshot_cache = None

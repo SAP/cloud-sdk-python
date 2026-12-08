@@ -431,6 +431,12 @@ class _RotatingTokenCreator:
 
     A rebuild happens only when the credential generation changed, or on an
     invalidation, which always mints a fresh token.
+
+    Concurrency: the lock is held during a token mint on purpose
+    (single-flight), so concurrent callers wait for one mint instead of each
+    sending its own token request. When the token endpoint hangs, callers wait
+    at most the provider's HTTP ``timeout`` (30 s by default). The cheap path
+    does no network I/O, so it holds the lock only briefly.
     """
 
     def __init__(

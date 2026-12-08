@@ -79,7 +79,7 @@ from .filtering import _patch as _filtering_patch
 from .filtering._patch import _parse_output_filter_stream_error
 from .filtering.config import load_strict_from_env
 from .filtering.exceptions import ContentFilteringNotConfiguredError
-from ._rotation import _is_auth_rejection
+from . import _rotation
 
 logger = logging.getLogger(__name__)
 
@@ -91,15 +91,13 @@ def _reload_reactive() -> None:
     # Local import avoids circular dep: completion ← __init__ ← completion
     from sap_cloud_sdk.aicore import set_aicore_config
 
-    from ._rotation import get_configured_instance_name, invalidate_cached_tokens
-
     logger.info("AI Core credentials reloading after authentication failure")
     # Keep the configured instance name; a bare set_aicore_config() would fall
     # back to the default instance and drop a custom one.
-    set_aicore_config(instance_name=get_configured_instance_name())
+    set_aicore_config(instance_name=_rotation.get_configured_instance_name())
     # AI Core rejected the request: drop cached bearer tokens so the retry
     # (and every held model) mints a fresh token from the current credential.
-    invalidate_cached_tokens()
+    _rotation.invalidate_cached_tokens()
 
 
 def _maybe_translate_filter_error(exc: BaseException) -> BaseException:
@@ -220,7 +218,9 @@ def completion(*args: Any, **kwargs: Any) -> Any:
     except Exception as exc:
         # A rotated secret surfaces as invalid_client nested in an
         # APIConnectionError; retry once only for that signature.
-        stale = isinstance(exc, litellm.APIConnectionError) and _is_auth_rejection(exc)
+        stale = isinstance(
+            exc, litellm.APIConnectionError
+        ) and _rotation._is_auth_rejection(exc)
         if not stale:
             translated = _maybe_translate_filter_error(exc)
             if translated is exc:
@@ -251,7 +251,9 @@ async def acompletion(*args: Any, **kwargs: Any) -> Any:
     except Exception as exc:
         # A rotated secret surfaces as invalid_client nested in an
         # APIConnectionError; retry once only for that signature.
-        stale = isinstance(exc, litellm.APIConnectionError) and _is_auth_rejection(exc)
+        stale = isinstance(
+            exc, litellm.APIConnectionError
+        ) and _rotation._is_auth_rejection(exc)
         if not stale:
             translated = _maybe_translate_filter_error(exc)
             if translated is exc:

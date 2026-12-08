@@ -186,6 +186,10 @@ is installed keeps the provider's original, non-rotating token creator.
 - **One managed instance per process.** The hook follows the instance name of
   the last `set_aicore_config()` call. A process that talks to two AI Core
   instances should pass explicit credentials for the second one.
+- **One token request at a time.** When a token must be minted, concurrent
+  requests wait for that single mint instead of each calling the token
+  endpoint. If the endpoint hangs, they wait up to the HTTP timeout (30 s by
+  default) and then fail.
 - Calls that pass an explicit `service_key` or explicit credential overrides
   (or set `AICORE_SERVICE_KEY` / `litellm.sap_service_key`) are left untouched —
   the SDK only manages its own credential path.

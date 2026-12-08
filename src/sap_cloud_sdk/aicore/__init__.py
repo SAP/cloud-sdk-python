@@ -18,6 +18,11 @@ from sap_cloud_sdk.core.secret_resolver import (
 from sap_cloud_sdk.core.telemetry.metrics_decorator import record_metrics
 from sap_cloud_sdk.core.telemetry.module import Module
 from sap_cloud_sdk.core.telemetry.operation import Operation
+
+# ``_rotation`` imports this package only inside functions, so a module-level
+# import here is safe. Calls go through the module (``_rotation.x``) so tests
+# can patch its functions.
+from . import _rotation
 from .completion import acompletion, completion
 from .filtering import (
     AzureContentFilter,
@@ -186,9 +191,7 @@ def set_aicore_config(instance_name: str = "aicore-instance") -> None:
     not installed in proxy or destination mode, and it defers to the provider
     in transparent-TLS mode. See :mod:`sap_cloud_sdk.aicore._rotation`.
     """
-    from ._rotation import set_configured_instance_name
-
-    set_configured_instance_name(instance_name)
+    _rotation.set_configured_instance_name(instance_name)
 
     proxy_url = os.environ.get(_PROXY_URL_ENV, "")
     destination_name = os.environ.get(_DESTINATION_NAME_ENV, "")
@@ -219,9 +222,7 @@ def _install_rotation_hook(instance_name: str) -> None:
     process working exactly as before.
     """
     try:
-        from ._rotation import install_litellm_rotation
-
-        install_litellm_rotation(instance_name)
+        _rotation.install_litellm_rotation(instance_name)
     except Exception as exc:
         logger.error(
             "AI Core credential-rotation hook could not be installed (%s), "
@@ -368,15 +369,13 @@ def _reload_proactive(instance_name: str = "aicore-instance") -> None:
 
 @record_metrics(Module.AICORE, Operation.AICORE_REACTIVE_RELOAD)
 def _reload_reactive() -> None:
-    from ._rotation import get_configured_instance_name, invalidate_cached_tokens
-
     # Preserve the instance name the SDK was configured with — calling
     # set_aicore_config() with no argument would silently fall back to the
     # default instance and drop a custom one.
-    set_aicore_config(instance_name=get_configured_instance_name())
+    set_aicore_config(instance_name=_rotation.get_configured_instance_name())
     # AI Core rejected the request: drop cached bearer tokens so the retry
     # (and every held model) mints a fresh token from the current credential.
-    invalidate_cached_tokens()
+    _rotation.invalidate_cached_tokens()
 
 
 def watch_aicore_config(
@@ -479,8 +478,6 @@ def patch_litellm_for_credential_rotation() -> None:
     """
     import litellm as _litellm
 
-    from ._rotation import _is_auth_rejection
-
     if getattr(_litellm, "_sap_aicore_patched", False):
         return
 
@@ -497,7 +494,7 @@ def patch_litellm_for_credential_rotation() -> None:
             # A rotated secret surfaces as invalid_client nested inside an
             # APIConnectionError, not as AuthenticationError. Only reload+retry
             # when the chain carries the stale-credential signature.
-            if not _is_auth_rejection(exc):
+            if not _rotation._is_auth_rejection(exc):
                 raise
             _reload_reactive()
             return _orig_completion(*args, **kwargs)
@@ -509,7 +506,7 @@ def patch_litellm_for_credential_rotation() -> None:
             _reload_reactive()
             return await _orig_acompletion(*args, **kwargs)
         except _litellm.APIConnectionError as exc:
-            if not _is_auth_rejection(exc):
+            if not _rotation._is_auth_rejection(exc):
                 raise
             _reload_reactive()
             return await _orig_acompletion(*args, **kwargs)

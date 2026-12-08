@@ -31,13 +31,14 @@ Agent frameworks (``ChatLiteLLM``, LangGraph, etc.) that call
 
 Credential rotation handling
 ----------------------------
-When a credential (client_secret) is rotated while the pod is running,
-LiteLLM's cached token becomes invalid and the next token refresh attempt
-raises ``litellm.AuthenticationError``. The wrappers intercept this error,
-reload credentials from the mounted secret volume via
-:func:`sap_cloud_sdk.aicore.set_aicore_config`, and retry the call once.
-The caller is unaffected — rotation is transparent. If the retry also
-fails, the ``AuthenticationError`` propagates normally.
+Rotation itself is handled by the token-creator hook that
+:func:`sap_cloud_sdk.aicore.set_aicore_config` installs. These wrappers add a
+retry for the case the hook cannot see: AI Core rejecting a request with a
+cached bearer token. They catch ``litellm.AuthenticationError``, an
+``APIConnectionError`` that carries ``invalid_client``, and an AI Core HTTP 401
+(which the SAP provider wraps in an ``APIConnectionError``). They then reload
+credentials, drop every cached bearer token, and retry the call once. If the
+retry also fails, the error propagates normally. HTTP 403 is not retried.
 
 Usage::
 

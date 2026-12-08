@@ -201,9 +201,18 @@ is installed keeps the provider's original, non-rotating token creator.
 
 ### Optional backstops
 
-These remain available for callers that bypass the SAP provider token path
-(e.g. custom HTTP clients), and they add the HTTP 401 retry on top of the
-automatic hook.
+You do not need any of these for rotation: `set_aicore_config()` alone is
+enough. What each one still adds:
+
+| API | Needed? | What it adds |
+| --- | --- | --- |
+| `completion()` / `acompletion()` | Optional | Retry once after an AI Core 401 on a cached token |
+| `patch_litellm_for_credential_rotation()` | Optional | The same 401 retry for code that calls `litellm.completion` directly (for example LangChain `ChatLiteLLM`) |
+| `watch_aicore_config()` | No | Nothing for rotation (the hook already re-reads the secret and refreshes `os.environ`). Kept for backward compatibility |
+
+Agents that already call `watch_aicore_config()` or
+`patch_litellm_for_credential_rotation()` keep working. Removing those calls
+is safe.
 
 **Reactive reload (completion wrapper).** `sap_cloud_sdk.aicore.completion` /
 `acompletion` catch a stale-credential rejection — `AuthenticationError`, the
@@ -218,9 +227,10 @@ set_aicore_config()
 response = completion(model="sap/anthropic--claude-4.5-sonnet", messages=[...])
 ```
 
-**Proactive watcher.** `watch_aicore_config()` starts a daemon thread that polls
-the mounted secret directory and reloads on mtime change — refreshing env before
-the cached OAuth token expires. Pass a `stop_event` to stop it cleanly.
+**Proactive watcher (legacy).** `watch_aicore_config()` starts a daemon thread
+that polls the mounted secret directory and reloads `os.environ` on mtime
+change. The rotation hook already does this, so new agents should not add it.
+Pass a `stop_event` to stop it cleanly.
 
 ```python
 import threading

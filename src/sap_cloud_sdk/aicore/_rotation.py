@@ -180,24 +180,45 @@ def _current_invalidation_generation() -> int:
         return _invalidation_generation
 
 
-def _cached_delegate(
+def _cached_delegate_with_generation(
     key: _DelegateKey, build: Callable[[], TokenCreator]
-) -> TokenCreator:
-    """Return the shared delegate for ``key``, building it on first use."""
+) -> Tuple[TokenCreator, int]:
+    """Return the shared delegate for ``key`` and the invalidation generation
+    it belongs to, read under the same lock.
+
+    Reading both atomically matters: if :func:`invalidate_cached_tokens` ran
+    between a delegate lookup and a separate generation read, a new rotating
+    creator would keep the invalidated delegate while recording the new
+    generation, and so would never refresh it.
+    """
     with _state_lock:
         delegate = _delegate_cache.get(key)
         if delegate is not None:
-            return delegate
+            return delegate, _invalidation_generation
+        generation = _invalidation_generation
     built = build()
     with _state_lock:
+        if _invalidation_generation != generation:
+            # Invalidated while building: do not cache a delegate from before
+            # the invalidation. The caller still gets ``built`` together with
+            # the OLD generation, so its first call sees the invalidation and
+            # refreshes.
+            return built, generation
         existing = _delegate_cache.get(key)
         if existing is not None:
-            return existing
+            return existing, _invalidation_generation
         # Keep only the current credential generation.
         for stale in [k for k in _delegate_cache if k[0] != key[0]]:
             del _delegate_cache[stale]
         _delegate_cache[key] = built
-        return built
+        return built, _invalidation_generation
+
+
+def _cached_delegate(
+    key: _DelegateKey, build: Callable[[], TokenCreator]
+) -> TokenCreator:
+    """Return the shared delegate for ``key``, building it on first use."""
+    return _cached_delegate_with_generation(key, build)[0]
 
 
 def set_configured_instance_name(name: str) -> None:
@@ -445,6 +466,7 @@ class _RotatingTokenCreator:
         build_delegate: Callable[[Dict[str, str]], TokenCreator],
         initial_snapshot: Dict[str, str],
         initial_delegate: TokenCreator,
+        initial_generation: Optional[int] = None,
     ) -> None:
         self._instance_name = instance_name
         self._build = build_delegate
@@ -452,7 +474,14 @@ class _RotatingTokenCreator:
         self._key = _auth_key(initial_snapshot)
         self._delegate: Optional[TokenCreator] = initial_delegate
         self._mtime = _secret_dir_mtime(instance_name)
-        self._seen_generation = _current_invalidation_generation()
+        # The generation the initial delegate belongs to. Callers pass the
+        # value read atomically with the delegate lookup; reading it here
+        # instead could already include a later invalidation.
+        self._seen_generation = (
+            initial_generation
+            if initial_generation is not None
+            else _current_invalidation_generation()
+        )
         self._last_check = time.monotonic()
 
     def __call__(self) -> str:
@@ -587,6 +616,11 @@ def _make_wrapper(
 
         instance_name = get_configured_instance_name()
         snapshot = _factory_snapshot(instance_name)
+        # ``resource_group`` selects where requests go, not who the caller
+        # is, so an explicit value keeps the call managed. It wins over the
+        # mounted value on the first build and on every rebuild after a
+        # rotation.
+        resource_group_override = overrides.get("resource_group")
         if snapshot is None:
             # No manageable client_secret (transparent TLS / cert auth): the
             # original factory already handles these correctly.
@@ -604,12 +638,15 @@ def _make_wrapper(
         def build_uncached(creds: Dict[str, str]) -> FactoryResult:
             # Pass every field explicitly: the SAP provider resolves credentials
             # first-source-wins, so a partial kwargs source would drop the rest.
+            effective = dict(creds)
+            if resource_group_override:
+                effective["resource_group"] = str(resource_group_override)
             return original(
                 None,
                 profile,
                 timeout=timeout,
                 expiry_buffer_minutes=buffer_minutes,
-                **creds,
+                **effective,
             )
 
         def cache_key(creds: Dict[str, str]) -> _DelegateKey:
@@ -623,7 +660,9 @@ def _make_wrapper(
             # Validates the snapshot and resolves base_url / resource_group the
             # same way the provider does. No network call happens here.
             _tok, base_url, resource_group = build_uncached(snapshot)
-            get_token = _cached_delegate(cache_key(snapshot), lambda: _tok)
+            get_token, generation = _cached_delegate_with_generation(
+                cache_key(snapshot), lambda: _tok
+            )
         except Exception as exc:
             # Log the exception type only: the provider's message is outside the
             # SDK's control and must not be allowed to leak credential material.
@@ -637,7 +676,9 @@ def _make_wrapper(
             )
 
         _note_generation(instance_name, _auth_key(snapshot))
-        rotating = _RotatingTokenCreator(instance_name, build, snapshot, get_token)
+        rotating = _RotatingTokenCreator(
+            instance_name, build, snapshot, get_token, initial_generation=generation
+        )
         return rotating, base_url, resource_group
 
     return wrapper

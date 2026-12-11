@@ -67,7 +67,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator, Iterator
-from typing import Any
+from typing import Any, NoReturn
 
 import litellm
 
@@ -111,6 +111,24 @@ def _maybe_translate_filter_error(exc: BaseException) -> BaseException:
         return exc
     blocked = _parse_input_filter_error(exc)
     return blocked if blocked is not None else exc
+
+
+def _raise_translated(exc: BaseException) -> NoReturn:
+    """Re-raise ``exc``, turning an input-filter rejection into
+    :class:`ContentFilteredError` (chained to the original)."""
+    translated = _maybe_translate_filter_error(exc)
+    if translated is exc:
+        raise exc
+    raise translated from exc
+
+
+def _is_stale_credential(exc: BaseException) -> bool:
+    """True if ``exc`` is an auth rejection worth one reload + retry."""
+    if isinstance(exc, litellm.AuthenticationError):
+        return True
+    return isinstance(exc, litellm.APIConnectionError) and _rotation._is_auth_rejection(
+        exc
+    )
 
 
 def _output_filtering_active() -> bool:
@@ -212,22 +230,18 @@ def completion(*args: Any, **kwargs: Any) -> Any:
     _assert_filtering_ready()
     try:
         result = litellm.completion(*args, **kwargs)
-    except litellm.AuthenticationError:
-        _reload_reactive()
-        result = litellm.completion(*args, **kwargs)
     except Exception as exc:
-        # A rotated secret surfaces as invalid_client nested in an
-        # APIConnectionError; retry once only for that signature.
-        stale = isinstance(
-            exc, litellm.APIConnectionError
-        ) and _rotation._is_auth_rejection(exc)
-        if not stale:
-            translated = _maybe_translate_filter_error(exc)
-            if translated is exc:
-                raise
-            raise translated from exc
+        # A rotated secret surfaces as AuthenticationError, as invalid_client
+        # nested in an APIConnectionError, or as an AI Core 401. Retry once for
+        # those only. The retry's own errors get the same filter-error
+        # translation, and a second auth rejection is not retried again.
+        if not _is_stale_credential(exc):
+            _raise_translated(exc)
         _reload_reactive()
-        result = litellm.completion(*args, **kwargs)
+        try:
+            result = litellm.completion(*args, **kwargs)
+        except Exception as retry_exc:
+            _raise_translated(retry_exc)
 
     if is_streaming and _output_filtering_active():
         return _FilteringStreamWrapper(result)
@@ -245,22 +259,16 @@ async def acompletion(*args: Any, **kwargs: Any) -> Any:
     _assert_filtering_ready()
     try:
         result = await litellm.acompletion(*args, **kwargs)
-    except litellm.AuthenticationError:
-        _reload_reactive()
-        result = await litellm.acompletion(*args, **kwargs)
     except Exception as exc:
-        # A rotated secret surfaces as invalid_client nested in an
-        # APIConnectionError; retry once only for that signature.
-        stale = isinstance(
-            exc, litellm.APIConnectionError
-        ) and _rotation._is_auth_rejection(exc)
-        if not stale:
-            translated = _maybe_translate_filter_error(exc)
-            if translated is exc:
-                raise
-            raise translated from exc
+        # Same rules as completion(): one bounded retry for an auth
+        # rejection, with filter-error translation on both attempts.
+        if not _is_stale_credential(exc):
+            _raise_translated(exc)
         _reload_reactive()
-        result = await litellm.acompletion(*args, **kwargs)
+        try:
+            result = await litellm.acompletion(*args, **kwargs)
+        except Exception as retry_exc:
+            _raise_translated(retry_exc)
 
     if is_streaming and _output_filtering_active():
         return _AsyncFilteringStreamWrapper(result)

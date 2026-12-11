@@ -19,6 +19,7 @@ LiteLLM SAP provider. Only the network edges are stubbed: the OAuth token mint
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -66,6 +67,22 @@ _CHAT_BODY = {
 }
 
 
+# AI Core's response when the input filter blocks a prompt.
+_INPUT_FILTER_BODY = {
+    "error": {
+        "request_id": "req-input-filter",
+        "code": 400,
+        "message": "Content filtered.",
+        "location": "Filtering Module - Input Filter",
+        "intermediate_results": {
+            "input_filtering": {
+                "data": {"azure_content_safety": {"Hate": 0, "Violence": 4}}
+            }
+        },
+    }
+}
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -92,6 +109,8 @@ class _AiCore:
     def __init__(self) -> None:
         self.rejected_tokens: set[str] = set()
         self.auth_headers: list[str | None] = []
+        # When set, an accepted token gets AI Core's input-filter 400.
+        self.input_filter_blocks = False
 
     def get(self, _handler: Any, url: str, *args: Any, **kwargs: Any) -> httpx.Response:
         request = httpx.Request("GET", url)
@@ -126,6 +145,9 @@ class _AiCore:
                 401, json={"error": "unauthorized"}, request=request
             )
             raise httpx.HTTPStatusError("401", request=request, response=response)
+        if self.input_filter_blocks:
+            response = httpx.Response(400, json=_INPUT_FILTER_BODY, request=request)
+            raise httpx.HTTPStatusError("400", request=request, response=response)
         return httpx.Response(200, json=_CHAT_BODY, request=request)
 
 
@@ -843,3 +865,243 @@ class TestExpiryBuffer:
         )
 
         assert received["expiry_buffer_minutes"] == 7
+
+
+# ---------------------------------------------------------------------------
+# Review fixes: retry keeps filter-error translation
+# ---------------------------------------------------------------------------
+
+
+class TestRetryKeepsFilterTranslation:
+    """A 401 followed by an input-filter rejection on the retry must surface
+    as ContentFilteredError, exactly like the same rejection without a 401."""
+
+    def test_filter_rejection_without_401_is_translated(self, secret_dir, network):
+        from sap_cloud_sdk.aicore import ContentFilteredError
+
+        _endpoint, aicore = network
+        aicore.input_filter_blocks = True
+
+        with pytest.raises(ContentFilteredError) as ei:
+            sdk_completion(
+                model="sap/gpt-4o", messages=[{"role": "user", "content": "x"}]
+            )
+        assert ei.value.direction == "input"
+
+    def test_401_then_filter_rejection_is_translated_sync(self, secret_dir, network):
+        from sap_cloud_sdk.aicore import ContentFilteredError
+
+        _endpoint, aicore = network
+        _chat()
+        aicore.rejected_tokens.add("Bearer SECRET_A-1")
+        aicore.input_filter_blocks = True
+
+        with pytest.raises(ContentFilteredError) as ei:
+            sdk_completion(
+                model="sap/gpt-4o", messages=[{"role": "user", "content": "x"}]
+            )
+
+        assert ei.value.direction == "input"
+        assert ei.value.request_id == "req-input-filter"
+        # First attempt with the rejected token, then exactly one retry.
+        assert aicore.auth_headers[-2:] == ["Bearer SECRET_A-1", "Bearer SECRET_A-2"]
+
+    def test_401_then_filter_rejection_is_translated_async(self, secret_dir, network):
+        from sap_cloud_sdk.aicore import ContentFilteredError
+
+        _endpoint, aicore = network
+        _chat()
+        aicore.rejected_tokens.add("Bearer SECRET_A-1")
+        aicore.input_filter_blocks = True
+
+        async def _async_post(_handler: Any, url: str, *a: Any, **k: Any) -> Any:
+            return aicore.post(None, url, *a, **k)
+
+        async def _run() -> Any:
+            return await sdk_acompletion(
+                model="sap/gpt-4o", messages=[{"role": "user", "content": "x"}]
+            )
+
+        with (
+            patch.object(_hh.AsyncHTTPHandler, "post", _async_post),
+            pytest.raises(ContentFilteredError) as ei,
+        ):
+            asyncio.run(_run())
+
+        assert ei.value.direction == "input"
+        assert aicore.auth_headers[-1] == "Bearer SECRET_A-2"
+
+    def test_second_auth_rejection_is_not_retried_again(self, secret_dir, network):
+        _endpoint, aicore = network
+        _chat()
+        aicore.rejected_tokens.update({"Bearer SECRET_A-1", "Bearer SECRET_A-2"})
+        before = len(aicore.auth_headers)
+
+        with pytest.raises(litellm.APIConnectionError):
+            sdk_completion(
+                model="sap/gpt-4o", messages=[{"role": "user", "content": "x"}]
+            )
+
+        assert len(aicore.auth_headers) - before == 2
+
+    def test_authentication_error_then_filter_rejection_is_translated(self):
+        from sap_cloud_sdk.aicore import ContentFilteredError
+
+        filter_exc = litellm.APIConnectionError(
+            message="SapException - " + json.dumps(_INPUT_FILTER_BODY),
+            llm_provider="sap",
+            model="sap/x",
+        )
+        auth_exc = litellm.AuthenticationError(
+            message="unauthorized", llm_provider="sap", model="sap/x"
+        )
+        with (
+            patch(
+                "sap_cloud_sdk.aicore.completion.litellm.completion",
+                side_effect=[auth_exc, filter_exc],
+            ) as mock_completion,
+            patch("sap_cloud_sdk.aicore.set_aicore_config"),
+            pytest.raises(ContentFilteredError) as ei,
+        ):
+            sdk_completion(model="sap/x", messages=[])
+
+        assert ei.value.__cause__ is filter_exc
+        assert mock_completion.call_count == 2
+
+    def test_unrelated_error_on_retry_propagates_unchanged(self):
+        boom = litellm.APIConnectionError(
+            message="connection reset by peer", llm_provider="sap", model="sap/x"
+        )
+        with (
+            patch(
+                "sap_cloud_sdk.aicore.completion.litellm.completion",
+                side_effect=[_wrapped_inference_error(401), boom],
+            ),
+            patch("sap_cloud_sdk.aicore.set_aicore_config"),
+            pytest.raises(litellm.APIConnectionError) as ei,
+        ):
+            sdk_completion(model="sap/x", messages=[])
+
+        assert ei.value is boom
+
+
+# ---------------------------------------------------------------------------
+# Review fixes: invalidation race between delegate lookup and construction
+# ---------------------------------------------------------------------------
+
+
+class TestInvalidationRace:
+    def test_invalidation_between_lookup_and_construction_is_not_missed(
+        self, secret_dir, network
+    ):
+        """Interleave an invalidation after the delegate lookup and before the
+        creator is constructed. The creator must still refresh its token."""
+        endpoint, _aicore = network
+        cfg = _held_config()
+        assert cfg.token_creator() == "Bearer SECRET_A-1"
+
+        original_ctor = _rotation._RotatingTokenCreator.__init__
+
+        def _racing_init(self: Any, *args: Any, **kwargs: Any) -> None:
+            # Runs after _cached_delegate_with_generation returned the
+            # (soon stale) delegate and its generation.
+            _rotation.invalidate_cached_tokens()
+            original_ctor(self, *args, **kwargs)
+
+        with patch.object(_rotation._RotatingTokenCreator, "__init__", _racing_init):
+            raced = _held_config()
+
+        assert raced.token_creator() == "Bearer SECRET_A-2"
+        assert endpoint.secrets == ["SECRET_A", "SECRET_A"]
+
+    def test_invalidation_while_building_does_not_cache_stale_delegate(self):
+        key: _rotation._DelegateKey = (("id", "d", "u"), None, 30.0, 5)
+
+        def _build() -> _rotation.TokenCreator:
+            _rotation.invalidate_cached_tokens()
+            return lambda: "Bearer built-before-invalidation"
+
+        delegate, generation = _rotation._cached_delegate_with_generation(key, _build)
+
+        assert delegate() == "Bearer built-before-invalidation"
+        assert key not in _rotation._delegate_cache
+        # The returned generation predates the invalidation, so a creator
+        # built from it refreshes on its first call.
+        assert generation < _rotation._current_invalidation_generation()
+
+    def test_generation_is_read_with_the_cached_delegate(self):
+        key: _rotation._DelegateKey = (("id", "d", "u"), None, 30.0, 5)
+        _rotation._cached_delegate(key, lambda: lambda: "Bearer t")
+
+        _delegate, generation = _rotation._cached_delegate_with_generation(
+            key, lambda: lambda: "unused"
+        )
+
+        assert generation == _rotation._current_invalidation_generation()
+
+    def test_explicit_initial_generation_triggers_refresh(self):
+        same = {"client_id": "id", "client_secret": "S"}
+        stale_generation = _rotation._current_invalidation_generation()
+        _rotation.invalidate_cached_tokens()
+        creator = _rotation._RotatingTokenCreator(
+            "aicore-instance",
+            lambda creds: lambda: "Bearer refreshed",
+            same,
+            lambda: "Bearer stale",
+            initial_generation=stale_generation,
+        )
+        with patch.object(_rotation, "_read_managed_snapshot", return_value=same):
+            assert creator() == "Bearer refreshed"
+
+
+# ---------------------------------------------------------------------------
+# Review fixes: explicit resource_group override is preserved
+# ---------------------------------------------------------------------------
+
+
+class TestResourceGroupOverride:
+    def test_override_is_returned_on_managed_path(self, secret_dir):
+        import litellm.llms.sap.credentials as cred
+
+        endpoint = TokenEndpoint()
+        with endpoint.patch():
+            get_token, _base, resource_group = cred.get_token_creator(
+                resource_group="custom-group"
+            )
+
+        assert resource_group == "custom-group"
+        # Still managed: rotation keeps working for this caller.
+        assert isinstance(get_token, _rotation._RotatingTokenCreator)
+
+    def test_matches_original_factory(self, secret_dir):
+        import litellm.llms.sap.credentials as cred
+
+        assert _rotation._original_factory is not None
+        _t, _b, original_rg = _rotation._original_factory(resource_group="custom-group")
+        _t, _b, hooked_rg = cred.get_token_creator(resource_group="custom-group")
+
+        assert hooked_rg == original_rg == "custom-group"
+
+    def test_override_survives_credential_rotation(self, secret_dir):
+        """Rebuilds after a rotation keep passing the caller's resource group."""
+        captured: list[Any] = []
+
+        def _original(service_key=None, profile=None, **kwargs):
+            captured.append(kwargs.get("resource_group"))
+            return (lambda: f"Bearer {kwargs.get('client_secret')}", "base", "rg")
+
+        wrapper = _rotation._make_wrapper(_original)
+        get_token, _base, _rg = wrapper(resource_group="custom-group")
+        assert get_token() == "Bearer SECRET_A"
+
+        (secret_dir / "clientsecret").write_text("SECRET_B")
+        _bump_mtime(secret_dir)
+
+        assert get_token() == "Bearer SECRET_B"
+        assert captured and all(rg == "custom-group" for rg in captured)
+
+    def test_without_override_mounted_resource_group_is_used(self, secret_dir):
+        import litellm.llms.sap.credentials as cred
+
+        _t, _b, resource_group = cred.get_token_creator()
+        assert resource_group == "default"

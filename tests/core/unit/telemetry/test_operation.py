@@ -119,6 +119,9 @@ class TestOperation:
         """Test AI Core operation values."""
         assert Operation.AICORE_SET_CONFIG.value == "set_aicore_config"
         assert Operation.AICORE_AUTO_INSTRUMENT.value == "auto_instrument"
+        assert (
+            Operation.AICORE_CONFIGURE_ROTATION.value == "aicore_configure_rotation"
+        )
 
     def test_extensibility_operations(self):
         """Test Extensibility operation values."""

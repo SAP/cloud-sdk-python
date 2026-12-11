@@ -209,7 +209,7 @@ def set_aicore_config(instance_name: str = "aicore-instance") -> None:
     set_filtering()
 
 
-@record_metrics(Module.AICORE, Operation.AICORE_INSTALL_ROTATION)
+@record_metrics(Module.AICORE, Operation.AICORE_CONFIGURE_ROTATION)
 def _install_rotation_hook(instance_name: str) -> None:
     """Install the self-healing credential-rotation hook (best-effort).
 

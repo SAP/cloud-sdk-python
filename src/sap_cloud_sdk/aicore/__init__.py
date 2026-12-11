@@ -18,6 +18,11 @@ from sap_cloud_sdk.core.secret_resolver import (
 from sap_cloud_sdk.core.telemetry.metrics_decorator import record_metrics
 from sap_cloud_sdk.core.telemetry.module import Module
 from sap_cloud_sdk.core.telemetry.operation import Operation
+
+# ``_rotation`` imports this package only inside functions, so a module-level
+# import here is safe. Calls go through the module (``_rotation.x``) so tests
+# can patch its functions.
+from . import _rotation
 from .completion import acompletion, completion
 from .filtering import (
     AzureContentFilter,
@@ -175,18 +180,55 @@ def set_aicore_config(instance_name: str = "aicore-instance") -> None:
     call :func:`set_filtering` afterward. Use :func:`disable_filtering`
     to turn filtering off at runtime, or set ``AICORE_FILTER_ENABLED=false``
     to keep it off entirely.
+
+    Automatic credential rotation: in direct mode this call also installs a
+    self-healing hook on the LiteLLM SAP provider, so a rotated AI Core
+    ``client_secret`` is picked up on the next request with no pod restart and
+    no extra call. Covers litellm, pydantic-ai, LangChain (``ChatLiteLLM``) and
+    LangGraph, which all route through that provider. The hook is idempotent,
+    requires the new secret to be readable in-process (projected volume or
+    refreshed env), and leaves explicitly-credentialed calls untouched. It is
+    not installed in proxy or destination mode, and it defers to the provider
+    in transparent-TLS mode. See :mod:`sap_cloud_sdk.aicore._rotation`.
     """
+    _rotation.set_configured_instance_name(instance_name)
+
     proxy_url = os.environ.get(_PROXY_URL_ENV, "")
     destination_name = os.environ.get(_DESTINATION_NAME_ENV, "")
 
     if proxy_url:
         _configure_proxy_mode(proxy_url)
     elif destination_name:
+        # No rotation hook: credentials come from the Destination Service, not
+        # from the mounted binding the hook re-reads.
         _configure_destination_mode(destination_name)
     else:
         _configure_direct_mode(instance_name)
+        _install_rotation_hook(instance_name)
 
     set_filtering()
+
+
+@record_metrics(Module.AICORE, Operation.AICORE_CONFIGURE_ROTATION)
+def _install_rotation_hook(instance_name: str) -> None:
+    """Install the self-healing credential-rotation hook (best-effort).
+
+    This is the primary rotation mechanism: it wraps the LiteLLM SAP provider's
+    token-creator factory so a *running* process picks up a rotated
+    ``client_secret`` on its next request, with no pod restart and no extra call
+    by the agent beyond :func:`set_aicore_config`. See :mod:`._rotation`.
+
+    Never raises — a failure to install leaves credentials loaded and the
+    process working exactly as before.
+    """
+    try:
+        _rotation.install_litellm_rotation(instance_name)
+    except Exception as exc:
+        logger.error(
+            "AI Core credential-rotation hook could not be installed (%s), "
+            "continuing without automatic rotation",
+            type(exc).__name__,
+        )
 
 
 def _configure_proxy_mode(proxy_url: str) -> None:
@@ -327,7 +369,13 @@ def _reload_proactive(instance_name: str = "aicore-instance") -> None:
 
 @record_metrics(Module.AICORE, Operation.AICORE_REACTIVE_RELOAD)
 def _reload_reactive() -> None:
-    set_aicore_config()
+    # Preserve the instance name the SDK was configured with — calling
+    # set_aicore_config() with no argument would silently fall back to the
+    # default instance and drop a custom one.
+    set_aicore_config(instance_name=_rotation.get_configured_instance_name())
+    # AI Core rejected the request: drop cached bearer tokens so the retry
+    # (and every held model) mints a fresh token from the current credential.
+    _rotation.invalidate_cached_tokens()
 
 
 def watch_aicore_config(
@@ -335,12 +383,20 @@ def watch_aicore_config(
     interval: float = 60.0,
     stop_event: threading.Event | None = None,
 ) -> threading.Thread:
-    """Start a daemon thread that proactively reloads AI Core credentials
-    when the mounted secret volume changes.
+    """Start a daemon thread that reloads AI Core credentials when the mounted
+    secret volume changes.
+
+    .. note::
+       Not needed for credential rotation. :func:`set_aicore_config` installs
+       a rotating token-creator hook that detects a rotation on its own
+       (secret directory mtime, a periodic re-read, and an ``invalid_client``
+       rejection) and also refreshes ``AICORE_*`` in ``os.environ``. This
+       watcher is kept for backward compatibility. Calling it alongside the
+       hook is harmless.
 
     Polls the secret directory mtime every ``interval`` seconds. On change,
-    calls :func:`set_aicore_config` before LiteLLM's cached OAuth token
-    expires — avoiding 401 errors entirely rather than recovering from them.
+    calls :func:`set_aicore_config`, which reloads ``AICORE_*`` in
+    ``os.environ``.
 
     Kubernetes projected volumes perform an atomic symlink swap on rotation,
     which changes the directory mtime. Both ``secret`` and ``projected``
@@ -350,7 +406,7 @@ def watch_aicore_config(
 
     Each call starts a new daemon thread — avoid calling more than once per process.
 
-    Typical usage::
+    Usage::
 
         import threading
         from sap_cloud_sdk.aicore import set_aicore_config, watch_aicore_config
@@ -387,30 +443,38 @@ def watch_aicore_config(
 
 @record_metrics(Module.AICORE, Operation.AICORE_PATCH_LITELLM)
 def patch_litellm_for_credential_rotation() -> None:
-    """Patch ``litellm.completion`` / ``litellm.acompletion`` globally so ALL callers
-    get transparent credential reload on ``AuthenticationError``.
+    """Patch ``litellm.completion`` / ``litellm.acompletion`` globally so every
+    caller retries once after an AI Core authentication rejection.
 
-    LangGraph agents typically call ``litellm.completion`` through ``ChatLiteLLM``
-    (LangChain), bypassing the SDK's own ``completion()`` wrapper and its built-in
-    401-reload handler. Call this function once at agent startup to extend the same
-    reactive reload behaviour to **every** litellm caller in the process.
+    Optional. Credential rotation itself does not need this:
+    :func:`set_aicore_config` installs a rotating token-creator hook that
+    covers every caller of the LiteLLM SAP provider, including LangChain
+    ``ChatLiteLLM``, LangGraph and pydantic-ai.
+
+    What this patch adds on top of the hook: when AI Core rejects a request
+    with HTTP 401 while a cached bearer token is still in use (for example the
+    old binding was deleted before the rotation was detected), the patched
+    call drops every cached token and retries once with a freshly minted one.
+    It also retries once on ``AuthenticationError`` and on an
+    ``APIConnectionError`` that carries ``invalid_client``. A request that is
+    still rejected after the retry raises. HTTP 403 is not retried.
+
+    Use it when your framework calls ``litellm.completion`` directly (for
+    example LangChain ``ChatLiteLLM``). Code that already uses the SDK's
+    :func:`completion` / :func:`acompletion` wrappers gets the same retry and
+    does not need it.
 
     Idempotent — calling more than once has no additional effect.
 
-    Recommended startup pattern for LangGraph / ChatLiteLLM agents::
+    Usage::
 
         from sap_cloud_sdk.aicore import (
             set_aicore_config,
             patch_litellm_for_credential_rotation,
-            watch_aicore_config,
         )
 
-        set_aicore_config()                       # load credentials
-        patch_litellm_for_credential_rotation()   # reactive reload for ChatLiteLLM
-        watch_aicore_config()                     # proactive reload on secret rotation
-
-    Agents that already use the SDK's ``completion()`` / ``acompletion()`` wrappers
-    do not need this — those wrappers already handle 401s transparently.
+        set_aicore_config()                       # credentials + rotation hook
+        patch_litellm_for_credential_rotation()   # optional: 401 retry for ChatLiteLLM
     """
     import litellm as _litellm
 
@@ -426,11 +490,24 @@ def patch_litellm_for_credential_rotation() -> None:
         except _litellm.AuthenticationError:
             _reload_reactive()
             return _orig_completion(*args, **kwargs)
+        except _litellm.APIConnectionError as exc:
+            # A rotated secret surfaces as invalid_client nested inside an
+            # APIConnectionError, not as AuthenticationError. Only reload+retry
+            # when the chain carries the stale-credential signature.
+            if not _rotation._is_auth_rejection(exc):
+                raise
+            _reload_reactive()
+            return _orig_completion(*args, **kwargs)
 
     async def _acompletion(*args, **kwargs):
         try:
             return await _orig_acompletion(*args, **kwargs)
         except _litellm.AuthenticationError:
+            _reload_reactive()
+            return await _orig_acompletion(*args, **kwargs)
+        except _litellm.APIConnectionError as exc:
+            if not _rotation._is_auth_rejection(exc):
+                raise
             _reload_reactive()
             return await _orig_acompletion(*args, **kwargs)
 

@@ -119,6 +119,9 @@ class TestOperation:
         """Test AI Core operation values."""
         assert Operation.AICORE_SET_CONFIG.value == "set_aicore_config"
         assert Operation.AICORE_AUTO_INSTRUMENT.value == "auto_instrument"
+        assert (
+            Operation.AICORE_CONFIGURE_ROTATION.value == "aicore_configure_rotation"
+        )
 
     def test_extensibility_operations(self):
         """Test Extensibility operation values."""
@@ -316,7 +319,7 @@ class TestOperation:
         """Test that we have the expected number of operations."""
         all_operations = list(Operation)
         # 3 auditlog + 12 destination + 10 certificate + 10 fragment + 8 objectstore
-        # + 2 extensibility + 7 aicore + 23 dms + 7 agentgateway + 13 agent_memory
+        # + 2 extensibility + 8 aicore + 23 dms + 7 agentgateway + 13 agent_memory
         # + 5 data_anonymization + 52 adms + 6 print + 94 dpi_ng + 1 bootstrap + 3 output_management
-        # + 6 cbc = 262
-        assert len(all_operations) == 262
+        # + 6 cbc = 263
+        assert len(all_operations) == 263

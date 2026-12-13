@@ -1,11 +1,28 @@
 """Compatibility shims for reading MCP result objects across mcp 1.x and 2.x."""
 
+from datetime import timedelta
 from typing import Any
 
 try:
     from mcp.shared.exceptions import McpError
+
+    _IS_MCP_V2 = False
 except ImportError:
     from mcp.shared.exceptions import MCPError as McpError  # ty: ignore[unresolved-import]
+
+    _IS_MCP_V2 = True
+
+
+def mcp_read_timeout(timeout_seconds: float) -> timedelta | float:
+    """Convert a timeout in seconds for ``ClientSession(read_timeout_seconds=...)``
+    and ``session.call_tool(..., read_timeout_seconds=...)`` across mcp 1.x and 2.x.
+
+    - **mcp 1.x:** expects ``datetime.timedelta``.
+    - **mcp 2.x:** expects ``float`` (seconds).
+    """
+    if _IS_MCP_V2:
+        return float(timeout_seconds)
+    return timedelta(seconds=timeout_seconds)
 
 
 def make_mcp_error(code: int, message: str) -> "McpError":

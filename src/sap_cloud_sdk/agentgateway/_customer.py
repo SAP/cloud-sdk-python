@@ -38,6 +38,7 @@ from sap_cloud_sdk.agentgateway._compat import (
     mcp_input_schema,
     mcp_is_error,
     mcp_output_schema,
+    mcp_read_timeout,
     mcp_server_name,
 )
 from sap_cloud_sdk.agentgateway._dependencies_resolver import (
@@ -673,7 +674,11 @@ async def _list_server_tools(
             write,
             *_,
         ):
-            async with ClientSession(read, write) as session:
+            async with ClientSession(
+                read,
+                write,
+                read_timeout_seconds=mcp_read_timeout(timeout),  # ty: ignore[invalid-argument-type]
+            ) as session:
                 init_result = await session.initialize()
 
                 server_name = mcp_server_name(init_result)
@@ -869,10 +874,19 @@ async def call_mcp_tool_customer(
             write,
             *_,
         ):
-            async with ClientSession(read, write) as session:
+            read_timeout = mcp_read_timeout(timeout)
+            async with ClientSession(
+                read,
+                write,
+                read_timeout_seconds=read_timeout,  # ty: ignore[invalid-argument-type]
+            ) as session:
                 await session.initialize()
                 try:
-                    result = await session.call_tool(tool.name, kwargs)
+                    result = await session.call_tool(
+                        tool.name,
+                        kwargs,
+                        read_timeout_seconds=read_timeout,  # ty: ignore[invalid-argument-type]
+                    )
                 except (McpError, BaseExceptionGroup, AttributeError) as exc:
                     mcp_error = find_mcp_error(exc)
                     if mcp_error is not None:

@@ -1629,3 +1629,65 @@ class TestTransparentModeTokenRequests:
             assert result == "mtls-system-token"
             # Verify SSL context was created (STANDARD mode)
             mock_ssl.assert_called_once()
+
+
+class TestCallMcpToolCustomerTimeout:
+    """Tests that custom timeout is forwarded to both httpx and MCP ClientSession."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("custom_timeout", [15.0, 180.0])
+    async def test_forwards_custom_timeout_to_http_client_and_mcp_session(
+        self, custom_timeout
+    ):
+        """Custom timeout (< 60s and > 60s) is forwarded to httpx and MCP ClientSession."""
+        from sap_cloud_sdk.agentgateway._compat import mcp_read_timeout
+
+        tool = MCPTool(
+            name="test-tool",
+            server_name="test-server",
+            description="Test tool",
+            input_schema={},
+            url="https://gateway.example.com/mcp",
+        )
+        mock_result = MagicMock()
+        mock_result.content = [MagicMock(text="ok")]
+        mock_result.is_error = False
+
+        with (
+            patch(
+                "sap_cloud_sdk.agentgateway._customer.httpx.AsyncClient"
+            ) as mock_http,
+            patch(
+                "sap_cloud_sdk.agentgateway._customer.streamable_http_client"
+            ) as mock_stream,
+            patch(
+                "sap_cloud_sdk.agentgateway._customer.ClientSession"
+            ) as mock_session,
+        ):
+            mock_http.return_value.__aenter__.return_value = AsyncMock()
+            mock_stream.return_value.__aenter__.return_value = (
+                AsyncMock(),
+                AsyncMock(),
+                None,
+            )
+            mock_session_instance = AsyncMock()
+            mock_session_instance.initialize = AsyncMock()
+            mock_session_instance.call_tool = AsyncMock(return_value=mock_result)
+            mock_session.return_value.__aenter__.return_value = mock_session_instance
+
+            result = await call_mcp_tool_customer(
+                tool, "auth-token", custom_timeout, "https://gateway.example.com"
+            )
+
+            assert result == "ok"
+            expected_read_timeout = mcp_read_timeout(custom_timeout)
+            assert mock_http.call_args.kwargs["timeout"] == custom_timeout
+            assert (
+                mock_session.call_args.kwargs["read_timeout_seconds"]
+                == expected_read_timeout
+            )
+            mock_session_instance.call_tool.assert_called_once_with(
+                "test-tool",
+                {},
+                read_timeout_seconds=expected_read_timeout,
+            )

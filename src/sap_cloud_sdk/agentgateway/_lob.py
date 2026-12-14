@@ -548,7 +548,7 @@ async def get_mcp_tools_lob(
 
 async def call_mcp_tool_lob(
     tool: MCPTool,
-    user_auth_token: str,
+    auth_token: str,
     timeout: float,
     gateway_url: str,
     allowed_tool_hosts: tuple[str, ...] = (),
@@ -556,11 +556,13 @@ async def call_mcp_tool_lob(
 ) -> str:
     """Invoke an MCP tool using LoB flow (destination-based).
 
-    Uses a pre-fetched user token for principal propagation.
+    Uses a pre-fetched token: user-scoped (principal propagation) or
+    system-scoped (no user context).
 
     Args:
         tool: MCPTool object (from list_mcp_tools).
-        user_auth_token: Pre-fetched raw user token (from get_user_auth).
+        auth_token: Pre-fetched raw access token (from get_user_auth or
+            get_system_auth).
         timeout: HTTP timeout in seconds for the MCP server call.
         gateway_url: Trusted gateway origin; tool.url is pinned to it before the
             token is attached.
@@ -576,7 +578,7 @@ async def call_mcp_tool_lob(
     _require_same_origin(tool.url, gateway_url, extra_allowed_hosts=allowed_tool_hosts)
     async with httpx.AsyncClient(
         headers={
-            "Authorization": f"Bearer {user_auth_token}",
+            "Authorization": f"Bearer {auth_token}",
             "x-correlation-id": str(uuid.uuid4()),
         },
         timeout=timeout,

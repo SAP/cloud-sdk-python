@@ -38,6 +38,9 @@ result = await agw_client.call_mcp_tool(
     user_token="user-jwt",
     cost_center="1000",
 )
+
+# Invoke a tool with the system token (no user context)
+result = await agw_client.call_mcp_tool(tool=tools[0], cost_center="1000")
 ```
 
 ### LoB Agent Flow
@@ -62,12 +65,15 @@ tools = await agw_client.list_mcp_tools(
     )
 )
 
-# Invoke a tool (user_token required for principal propagation)
+# Invoke a tool with user principal propagation
 result = await agw_client.call_mcp_tool(
     tool=tools[0],
     user_token="user-jwt",
     order_id="12345",
 )
+
+# Invoke a tool with system auth (client-scoped, no user context)
+result = await agw_client.call_mcp_tool(tool=tools[0], order_id="12345")
 ```
 
 ### Multi-System — List Connected Systems and Filter by GTID
@@ -285,6 +291,8 @@ class AgentGatewayClient:
 
     def get_ias_client_id(self) -> str
 ```
+
+`user_token` is optional on both `list_mcp_tools` and `call_mcp_tool`, for LoB and Customer agents alike. It can be a string or a callable returning a string. When it is provided, the SDK exchanges it for a user-scoped Agent Gateway token (principal propagation), so the backend system sees the end user's identity. When it is omitted, the SDK uses a system-scoped token (client credentials for LoB, mTLS client credentials for Customer agents), and the backend sees only the agent's technical identity. Pass `user_token` whenever the tool acts on behalf of a user.
 
 #### `get_ias_client_id()`
 

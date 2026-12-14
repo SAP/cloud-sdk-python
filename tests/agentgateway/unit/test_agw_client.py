@@ -189,17 +189,14 @@ class TestGetSystemAuth:
     @pytest.mark.asyncio
     async def test_lob_flow_returns_auth_result(self):
         """Return AuthResult from LoB flow."""
-        with (
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials",
-                return_value=None,
-            ),
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.fetch_system_auth",
-                new_callable=AsyncMock,
-                return_value=("raw-system-jwt-token", "https://agw.example.com"),
-            ) as mock_auth,
-        ):
+        with patch(
+            "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials",
+            return_value=None,
+        ), patch(
+            "sap_cloud_sdk.agentgateway.agw_client.fetch_system_auth",
+            new_callable=AsyncMock,
+            return_value=("raw-system-jwt-token", "https://agw.example.com"),
+        ) as mock_auth:
             agw_client = create_client(tenant_subdomain="my-tenant")
             token_cache = _client_tenant_cache(agw_client)
 
@@ -216,19 +213,15 @@ class TestGetSystemAuth:
     @pytest.mark.asyncio
     async def test_customer_flow_returns_auth_result(self):
         """Return AuthResult from customer flow."""
-        with (
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials",
-                return_value="/path/to/credentials",
-            ),
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.load_customer_credentials",
-            ) as mock_load,
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.get_system_token_mtls",
-                return_value="customer-system-token",
-            ) as mock_mtls,
-        ):
+        with patch(
+            "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials",
+            return_value="/path/to/credentials",
+        ), patch(
+            "sap_cloud_sdk.agentgateway.agw_client.load_customer_credentials",
+        ) as mock_load, patch(
+            "sap_cloud_sdk.agentgateway.agw_client.get_system_token_mtls",
+            return_value="customer-system-token",
+        ) as mock_mtls:
             mock_creds = MagicMock()
             mock_creds.gateway_url = "https://agw.customer.com"
             mock_load.return_value = mock_creds
@@ -242,7 +235,9 @@ class TestGetSystemAuth:
             assert result.access_token == "customer-system-token"
             assert result.gateway_url == "https://agw.customer.com"
             mock_load.assert_called_once_with("/path/to/credentials")
-            mock_mtls.assert_called_once_with(mock_creds, 60.0, token_cache)
+            mock_mtls.assert_called_once_with(
+                mock_creds, 60.0, token_cache
+            )
 
     @pytest.mark.asyncio
     async def test_missing_tenant_raises_for_lob(self):
@@ -253,25 +248,20 @@ class TestGetSystemAuth:
         ):
             agw_client = create_client()
 
-            with pytest.raises(
-                AgentGatewaySDKError, match="tenant_subdomain is required"
-            ):
+            with pytest.raises(AgentGatewaySDKError, match="tenant_subdomain is required"):
                 await agw_client.get_system_auth()
 
     @pytest.mark.asyncio
     async def test_callable_tenant_subdomain(self):
         """Accept callable for tenant_subdomain in LoB flow."""
-        with (
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials",
-                return_value=None,
-            ),
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.fetch_system_auth",
-                new_callable=AsyncMock,
-                return_value=("token", "https://agw.example.com"),
-            ) as mock_auth,
-        ):
+        with patch(
+            "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials",
+            return_value=None,
+        ), patch(
+            "sap_cloud_sdk.agentgateway.agw_client.fetch_system_auth",
+            new_callable=AsyncMock,
+            return_value=("token", "https://agw.example.com"),
+        ) as mock_auth:
             get_tenant = lambda: "dynamic-tenant"
             agw_client = create_client(tenant_subdomain=get_tenant)
             token_cache = _client_tenant_cache(agw_client)
@@ -286,22 +276,17 @@ class TestGetSystemAuth:
     @pytest.mark.asyncio
     async def test_wraps_unexpected_errors(self):
         """Wrap unexpected errors in AgentGatewaySDKError."""
-        with (
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials",
-                return_value=None,
-            ),
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.fetch_system_auth",
-                new_callable=AsyncMock,
-                side_effect=RuntimeError("unexpected"),
-            ),
+        with patch(
+            "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials",
+            return_value=None,
+        ), patch(
+            "sap_cloud_sdk.agentgateway.agw_client.fetch_system_auth",
+            new_callable=AsyncMock,
+            side_effect=RuntimeError("unexpected"),
         ):
             agw_client = create_client(tenant_subdomain="my-tenant")
 
-            with pytest.raises(
-                AgentGatewaySDKError, match="System auth acquisition failed"
-            ):
+            with pytest.raises(AgentGatewaySDKError, match="System auth acquisition failed"):
                 await agw_client.get_system_auth()
 
 
@@ -316,17 +301,14 @@ class TestGetUserAuth:
     @pytest.mark.asyncio
     async def test_lob_flow_returns_auth_result(self):
         """Return AuthResult from LoB flow."""
-        with (
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials",
-                return_value=None,
-            ),
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.fetch_user_auth",
-                new_callable=AsyncMock,
-                return_value=("raw-user-jwt-token", "https://agw.example.com"),
-            ) as mock_auth,
-        ):
+        with patch(
+            "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials",
+            return_value=None,
+        ), patch(
+            "sap_cloud_sdk.agentgateway.agw_client.fetch_user_auth",
+            new_callable=AsyncMock,
+            return_value=("raw-user-jwt-token", "https://agw.example.com"),
+        ) as mock_auth:
             agw_client = create_client(tenant_subdomain="my-tenant")
             token_cache = _client_user_cache(agw_client)
 
@@ -344,19 +326,15 @@ class TestGetUserAuth:
     @pytest.mark.asyncio
     async def test_customer_flow_exchanges_token(self):
         """Exchange token via customer flow and return AuthResult."""
-        with (
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials",
-                return_value="/path/to/credentials",
-            ),
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.load_customer_credentials",
-            ) as mock_load,
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.exchange_user_token",
-                return_value="exchanged-token",
-            ) as mock_exchange,
-        ):
+        with patch(
+            "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials",
+            return_value="/path/to/credentials",
+        ), patch(
+            "sap_cloud_sdk.agentgateway.agw_client.load_customer_credentials",
+        ) as mock_load, patch(
+            "sap_cloud_sdk.agentgateway.agw_client.exchange_user_token",
+            return_value="exchanged-token",
+        ) as mock_exchange:
             mock_creds = MagicMock()
             mock_creds.gateway_url = "https://agw.customer.com"
             mock_load.return_value = mock_creds
@@ -364,7 +342,9 @@ class TestGetUserAuth:
             agw_client = create_client()
             token_cache = _client_user_cache(agw_client)
 
-            result = await agw_client.get_user_auth(user_token="user-jwt")
+            result = await agw_client.get_user_auth(
+                user_token="user-jwt"
+            )
 
             assert isinstance(result, AuthResult)
             assert result.access_token == "exchanged-token"
@@ -388,17 +368,14 @@ class TestGetUserAuth:
     @pytest.mark.asyncio
     async def test_callable_user_token(self):
         """Accept callable for user_token."""
-        with (
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials",
-                return_value=None,
-            ),
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.fetch_user_auth",
-                new_callable=AsyncMock,
-                return_value=("token", "https://agw.example.com"),
-            ) as mock_auth,
-        ):
+        with patch(
+            "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials",
+            return_value=None,
+        ), patch(
+            "sap_cloud_sdk.agentgateway.agw_client.fetch_user_auth",
+            new_callable=AsyncMock,
+            return_value=("token", "https://agw.example.com"),
+        ) as mock_auth:
             agw_client = create_client(tenant_subdomain="my-tenant")
             get_token = lambda: "dynamic-user-jwt"
             token_cache = _client_user_cache(agw_client)
@@ -420,24 +397,19 @@ class TestGetUserAuth:
         ):
             agw_client = create_client()
 
-            with pytest.raises(
-                AgentGatewaySDKError, match="tenant_subdomain is required"
-            ):
+            with pytest.raises(AgentGatewaySDKError, match="tenant_subdomain is required"):
                 await agw_client.get_user_auth(user_token="user-jwt")
 
     @pytest.mark.asyncio
     async def test_wraps_unexpected_errors(self):
         """Wrap unexpected errors in AgentGatewaySDKError."""
-        with (
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials",
-                return_value=None,
-            ),
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.fetch_user_auth",
-                new_callable=AsyncMock,
-                side_effect=RuntimeError("unexpected"),
-            ),
+        with patch(
+            "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials",
+            return_value=None,
+        ), patch(
+            "sap_cloud_sdk.agentgateway.agw_client.fetch_user_auth",
+            new_callable=AsyncMock,
+            side_effect=RuntimeError("unexpected"),
         ):
             agw_client = create_client(tenant_subdomain="my-tenant")
 
@@ -520,7 +492,7 @@ class TestListMcpTools:
             await agw_client.list_mcp_tools()
 
             mock_lob.assert_called_once_with(
-                "my-tenant", "system-token", 60.0, filter=None, max_concurrent_tasks=15
+                "my-tenant", "system-token", 60.0, "https://agw.example.com", filter=None, max_concurrent_tasks=15, allowed_tool_hosts=()
             )
 
     @pytest.mark.asyncio
@@ -556,8 +528,10 @@ class TestListMcpTools:
                 "my-tenant",
                 "system-token",
                 60.0,
+                "https://agw.example.com",
                 filter=MCPToolFilter(gtids=["gtid-a", "gtid-b"]),
                 max_concurrent_tasks=15,
+                allowed_tool_hosts=(),
             )
 
     @pytest.mark.asyncio
@@ -588,11 +562,7 @@ class TestListMcpTools:
             await agw_client.list_mcp_tools(filter=MCPToolFilter())
 
             mock_lob.assert_called_once_with(
-                "my-tenant",
-                "system-token",
-                60.0,
-                filter=MCPToolFilter(),
-                max_concurrent_tasks=15,
+                "my-tenant", "system-token", 60.0, "https://agw.example.com", filter=MCPToolFilter(), max_concurrent_tasks=15, allowed_tool_hosts=()
             )
 
     @pytest.mark.asyncio
@@ -619,11 +589,7 @@ class TestListMcpTools:
             await agw_client.list_mcp_tools()
 
             mock_lob.assert_called_once_with(
-                "my-tenant",
-                "system-token-xyz",
-                60.0,
-                filter=None,
-                max_concurrent_tasks=15,
+                "my-tenant", "system-token-xyz", 60.0, "https://agw.example.com", filter=None, max_concurrent_tasks=15, allowed_tool_hosts=()
             )
 
     @pytest.mark.asyncio
@@ -667,24 +633,19 @@ class TestListMcpTools:
     @pytest.mark.asyncio
     async def test_customer_flow_passes_system_token(self):
         """Customer flow passes pre-fetched system token to get_mcp_tools_customer."""
-        with (
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials",
-                return_value="/path/to/credentials",
-            ),
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.load_customer_credentials",
-            ) as mock_load,
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.get_system_token_mtls",
-                return_value="customer-system-token",
-            ),
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.get_mcp_tools_customer",
-                new_callable=AsyncMock,
-                return_value=[],
-            ) as mock_customer,
-        ):
+        with patch(
+            "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials",
+            return_value="/path/to/credentials",
+        ), patch(
+            "sap_cloud_sdk.agentgateway.agw_client.load_customer_credentials",
+        ) as mock_load, patch(
+            "sap_cloud_sdk.agentgateway.agw_client.get_system_token_mtls",
+            return_value="customer-system-token",
+        ), patch(
+            "sap_cloud_sdk.agentgateway.agw_client.get_mcp_tools_customer",
+            new_callable=AsyncMock,
+            return_value=[],
+        ) as mock_customer:
             mock_creds = MagicMock()
             mock_creds.gateway_url = "https://agw.customer.com"
             mock_load.return_value = mock_creds
@@ -694,11 +655,7 @@ class TestListMcpTools:
             await agw_client.list_mcp_tools()
 
             mock_customer.assert_called_once_with(
-                mock_creds,
-                "customer-system-token",
-                60.0,
-                filter=None,
-                max_concurrent_tasks=15,
+                mock_creds, "customer-system-token", 60.0, filter=None, max_concurrent_tasks=15
             )
 
     @pytest.mark.asyncio
@@ -726,34 +683,25 @@ class TestListMcpTools:
 
             assert mock_user_auth.call_count == 1
             mock_lob.assert_called_once_with(
-                "my-tenant",
-                "user-token-xyz",
-                60.0,
-                filter=None,
-                max_concurrent_tasks=15,
+                "my-tenant", "user-token-xyz", 60.0, "https://agw.example.com", filter=None, max_concurrent_tasks=15, allowed_tool_hosts=()
             )
 
     @pytest.mark.asyncio
     async def test_customer_flow_with_user_token_uses_user_auth(self):
         """Customer flow uses user auth when user_token is provided."""
-        with (
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials",
-                return_value="/path/to/credentials",
-            ),
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.load_customer_credentials",
-            ) as mock_load,
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.exchange_user_token",
-                return_value="exchanged-user-token",
-            ),
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.get_mcp_tools_customer",
-                new_callable=AsyncMock,
-                return_value=[],
-            ) as mock_customer,
-        ):
+        with patch(
+            "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials",
+            return_value="/path/to/credentials",
+        ), patch(
+            "sap_cloud_sdk.agentgateway.agw_client.load_customer_credentials",
+        ) as mock_load, patch(
+            "sap_cloud_sdk.agentgateway.agw_client.exchange_user_token",
+            return_value="exchanged-user-token",
+        ), patch(
+            "sap_cloud_sdk.agentgateway.agw_client.get_mcp_tools_customer",
+            new_callable=AsyncMock,
+            return_value=[],
+        ) as mock_customer:
             mock_creds = MagicMock()
             mock_creds.gateway_url = "https://agw.customer.com"
             mock_load.return_value = mock_creds
@@ -763,11 +711,7 @@ class TestListMcpTools:
             await agw_client.list_mcp_tools(user_token="user-jwt")
 
             mock_customer.assert_called_once_with(
-                mock_creds,
-                "exchanged-user-token",
-                60.0,
-                filter=None,
-                max_concurrent_tasks=15,
+                mock_creds, "exchanged-user-token", 60.0, filter=None, max_concurrent_tasks=15
             )
 
     @pytest.mark.asyncio
@@ -800,8 +744,10 @@ class TestListMcpTools:
             "my-tenant",
             "token",
             60.0,
+            "https://agw.example.com",
             filter=f,
             max_concurrent_tasks=15,
+            allowed_tool_hosts=(),
         )
 
     @pytest.mark.asyncio
@@ -828,7 +774,7 @@ class TestListMcpTools:
             await agw_client.list_mcp_tools(filter=f)
 
         mock_lob.assert_called_once_with(
-            "my-tenant", "token", 60.0, filter=f, max_concurrent_tasks=15
+            "my-tenant", "token", 60.0, "https://agw.example.com", filter=f, max_concurrent_tasks=15, allowed_tool_hosts=()
         )
 
     @pytest.mark.asyncio
@@ -883,16 +829,13 @@ class TestCallMcpTool:
     @pytest.mark.asyncio
     async def test_missing_user_token_raises(self, mock_tool):
         """Raise AgentGatewaySDKError when user_token is missing for LoB flow."""
-        with (
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials",
-                return_value=None,
-            ),
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.fetch_system_auth",
-                new_callable=AsyncMock,
-                return_value=("system-token", "https://agw.example.com"),
-            ),
+        with patch(
+            "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials",
+            return_value=None,
+        ), patch(
+            "sap_cloud_sdk.agentgateway.agw_client.fetch_system_auth",
+            new_callable=AsyncMock,
+            return_value=("system-token", "https://agw.example.com"),
         ):
             agw_client = create_client(tenant_subdomain="my-tenant")
 
@@ -902,16 +845,13 @@ class TestCallMcpTool:
     @pytest.mark.asyncio
     async def test_whitespace_user_token_raises(self, mock_tool):
         """Raise AgentGatewaySDKError when user_token is whitespace only."""
-        with (
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials",
-                return_value=None,
-            ),
-            patch(
-                "sap_cloud_sdk.agentgateway.agw_client.fetch_system_auth",
-                new_callable=AsyncMock,
-                return_value=("system-token", "https://agw.example.com"),
-            ),
+        with patch(
+            "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials",
+            return_value=None,
+        ), patch(
+            "sap_cloud_sdk.agentgateway.agw_client.fetch_system_auth",
+            new_callable=AsyncMock,
+            return_value=("system-token", "https://agw.example.com"),
         ):
             agw_client = create_client(tenant_subdomain="my-tenant")
 
@@ -976,7 +916,7 @@ class TestCallMcpTool:
 
             assert result == "result"
             mock_lob.assert_called_once_with(
-                mock_tool, "exchanged-token", 60.0, param1="value1"
+                mock_tool, "exchanged-token", 60.0, "https://agw.example.com", (), param1="value1"
             )
 
     @pytest.mark.asyncio
@@ -1007,7 +947,7 @@ class TestCallMcpTool:
             )
 
             assert result == "result"
-            mock_lob.assert_called_once_with(mock_tool, "exchanged-token", 60.0)
+            mock_lob.assert_called_once_with(mock_tool, "exchanged-token", 60.0, "https://agw.example.com", ())
 
     @pytest.mark.asyncio
     async def test_customer_credentials_calls_customer_flow(self, mock_tool):
@@ -1044,7 +984,9 @@ class TestCallMcpTool:
             assert result == "customer result"
             # load_customer_credentials is called once in get_user_auth()
             mock_load.assert_called_once_with("/path/to/credentials")
-            mock_customer.assert_called_once_with(mock_tool, "exchanged-token", 60.0)
+            mock_customer.assert_called_once_with(
+                mock_tool, "exchanged-token", 60.0, "https://agw.customer.com"
+            )
 
     @pytest.mark.asyncio
     async def test_grouped_server_error_is_surfaced_bare(self, mock_tool):
@@ -1135,7 +1077,9 @@ class TestCallMcpTool:
             )
 
             assert result == "result with system token"
-            mock_customer.assert_called_once_with(mock_tool, "system-token", 60.0)
+            mock_customer.assert_called_once_with(
+                mock_tool, "system-token", 60.0, "https://agw.customer.com"
+            )
 
     @pytest.mark.asyncio
     async def test_calls_lob_flow_with_exchanged_token(self, mock_tool):
@@ -1166,7 +1110,7 @@ class TestCallMcpTool:
 
             assert result == "tool result"
             mock_lob.assert_called_once_with(
-                mock_tool, "exchanged-user-token", 60.0, order_id="12345"
+                mock_tool, "exchanged-user-token", 60.0, "https://agw.example.com", (), order_id="12345"
             )
 
     @pytest.mark.asyncio
@@ -1261,9 +1205,7 @@ class TestListAgentCards:
         ):
             agw_client = create_client(tenant_subdomain="my-tenant")
             await agw_client.list_agent_cards(
-                filter=AgentCardFilter(
-                    agent_names=["Billing Agent"], ord_ids=["sap.s4:agent:v1"]
-                )
+                filter=AgentCardFilter(agent_names=["Billing Agent"], ord_ids=["sap.s4:agent:v1"])
             )
 
         mock_lob.assert_called_once_with(
@@ -1284,9 +1226,7 @@ class TestListAgentCards:
             return_value="/path/to/credentials",
         ):
             agw_client = create_client()
-            with pytest.raises(
-                AgentGatewaySDKError, match="not yet supported for customer agents"
-            ):
+            with pytest.raises(AgentGatewaySDKError, match="not yet supported for customer agents"):
                 await agw_client.list_agent_cards()
 
     @pytest.mark.asyncio
@@ -1343,9 +1283,7 @@ class TestListAgentCards:
             ),
         ):
             agw_client = create_client(tenant_subdomain="my-tenant")
-            with pytest.raises(
-                AgentGatewaySDKError, match="Agent card discovery failed"
-            ):
+            with pytest.raises(AgentGatewaySDKError, match="Agent card discovery failed"):
                 await agw_client.list_agent_cards()
 
 
@@ -1375,12 +1313,8 @@ class TestCreateClientTelemetrySource:
 
 _DEST_CREATE_PATCH = "sap_cloud_sdk.destination.create_client"
 _IAS_DEST_NAME_PATCH = "sap_cloud_sdk.agentgateway._lob._ias_dest_name"
-_GET_IAS_CLIENT_ID_LOB_PATCH = (
-    "sap_cloud_sdk.agentgateway.agw_client.get_ias_client_id_lob"
-)
-_DETECT_CREDS_PATCH = (
-    "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials"
-)
+_GET_IAS_CLIENT_ID_LOB_PATCH = "sap_cloud_sdk.agentgateway.agw_client.get_ias_client_id_lob"
+_DETECT_CREDS_PATCH = "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials"
 _LOAD_CREDS_PATCH = "sap_cloud_sdk.agentgateway.agw_client.load_customer_credentials"
 
 _NO_CUSTOMER_CREDS = patch(_DETECT_CREDS_PATCH, return_value=None)
@@ -1408,9 +1342,7 @@ class TestGetIasClientId:
             patch(_DETECT_CREDS_PATCH, return_value="/etc/ums/credentials/credentials"),
             patch(_LOAD_CREDS_PATCH, side_effect=Exception("parse error")),
         ):
-            with pytest.raises(
-                AgentGatewaySDKError, match="Could not resolve IAS client ID"
-            ):
+            with pytest.raises(AgentGatewaySDKError, match="Could not resolve IAS client ID"):
                 create_client().get_ias_client_id()
 
     def test_customer_raises_when_client_id_empty(self):
@@ -1435,33 +1367,20 @@ class TestGetIasClientId:
 
     @_NO_CUSTOMER_CREDS
     def test_lob_raises_when_destination_not_found(self, _mock_detect):
-        with patch(
-            _GET_IAS_CLIENT_ID_LOB_PATCH,
-            side_effect=AgentGatewaySDKError(
-                "IAS destination 'sap-managed-runtime-ias-eu10' not found"
-            ),
-        ):
+        with patch(_GET_IAS_CLIENT_ID_LOB_PATCH, side_effect=AgentGatewaySDKError("IAS destination 'sap-managed-runtime-ias-eu10' not found")):
             with pytest.raises(AgentGatewaySDKError, match="IAS destination"):
                 create_client(tenant_subdomain="my-tenant").get_ias_client_id()
 
     @_NO_CUSTOMER_CREDS
     def test_lob_raises_when_client_id_property_absent(self, _mock_detect):
-        with patch(
-            _GET_IAS_CLIENT_ID_LOB_PATCH,
-            side_effect=AgentGatewaySDKError("does not contain a 'clientId' property"),
-        ):
+        with patch(_GET_IAS_CLIENT_ID_LOB_PATCH, side_effect=AgentGatewaySDKError("does not contain a 'clientId' property")):
             with pytest.raises(AgentGatewaySDKError, match="clientId"):
                 create_client(tenant_subdomain="my-tenant").get_ias_client_id()
 
     @_NO_CUSTOMER_CREDS
     def test_lob_raises_on_exception(self, _mock_detect):
-        with patch(
-            _GET_IAS_CLIENT_ID_LOB_PATCH,
-            side_effect=EnvironmentError("APPFND_CONHOS_LANDSCAPE not set"),
-        ):
-            with pytest.raises(
-                AgentGatewaySDKError, match="Could not resolve IAS client ID"
-            ):
+        with patch(_GET_IAS_CLIENT_ID_LOB_PATCH, side_effect=EnvironmentError("APPFND_CONHOS_LANDSCAPE not set")):
+            with pytest.raises(AgentGatewaySDKError, match="Could not resolve IAS client ID"):
                 create_client(tenant_subdomain="my-tenant").get_ias_client_id()
 
 

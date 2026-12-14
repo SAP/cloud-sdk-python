@@ -1,7 +1,9 @@
 """Unit tests for customer agent flow."""
 
+import base64
 import json
 import os
+import time
 import pytest
 from unittest.mock import patch, AsyncMock, MagicMock
 
@@ -478,6 +480,26 @@ class TestExchangeUserToken:
         assert first == "exchanged-token-123"
         assert second == "exchanged-token-123"
         mock_request.assert_called_once()
+
+    def test_user_entry_ttl_capped_at_input_jwt_lifetime(self, credentials):
+        """Cached exchanged token must not outlive the input user JWT."""
+        token_cache = MagicMock()
+        token_cache.get.return_value = None
+        payload = base64.urlsafe_b64encode(
+            json.dumps({"exp": int(time.time()) + 60}).encode()
+        ).rstrip(b"=")
+        user_jwt = f"e30.{payload.decode()}.sig"
+
+        with patch(
+            "sap_cloud_sdk.agentgateway._customer._request_token_mtls",
+            return_value={"access_token": "exchanged-token-123", "expires_in": 3600},
+        ):
+            exchange_user_token(
+                credentials, user_jwt, timeout=60.0, token_cache=token_cache
+            )
+
+        ttl = token_cache.set.call_args.kwargs["ttl_seconds"]
+        assert 1 <= ttl <= 60
 
 
 # ============================================================

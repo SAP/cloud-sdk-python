@@ -54,7 +54,11 @@ from sap_cloud_sdk.agentgateway._models import (
     MCPTool,
     MCPToolFilter,
 )
-from sap_cloud_sdk.agentgateway._token_cache import compute_ttl_seconds, user_cache_key
+from sap_cloud_sdk.agentgateway._token_cache import (
+    compute_ttl_seconds,
+    compute_user_ttl_seconds,
+    user_cache_key,
+)
 from sap_cloud_sdk.agentgateway._url import _require_same_origin, _validate_mcp_id
 from sap_cloud_sdk.agentgateway.constants import (
     CACHE_NS_CUSTOMER_SYSTEM_TOKEN,
@@ -620,8 +624,9 @@ def exchange_user_token(
             CACHE_NS_CUSTOMER_USER_TOKEN,
             cache_key,
             access_token,
-            ttl_seconds=compute_ttl_seconds(
-                token_data, DEFAULT_FALLBACK_TOKEN_TTL_SECONDS
+            ttl_seconds=compute_user_ttl_seconds(
+                user_token,
+                compute_ttl_seconds(token_data, DEFAULT_FALLBACK_TOKEN_TTL_SECONDS),
             ),
         )
 

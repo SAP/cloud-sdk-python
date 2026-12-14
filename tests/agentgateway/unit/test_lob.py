@@ -1,7 +1,10 @@
 """Unit tests for LoB agent flow."""
 
+import base64
+import json
 import logging
 import os
+import time
 from unittest.mock import patch, MagicMock, AsyncMock
 
 from sap_cloud_sdk.destination import Destination
@@ -530,6 +533,33 @@ class TestFetchUserAuth:
         assert first == ("user-token", "https://agw.example.com")
         assert second == ("user-token", "https://agw.example.com")
         mock_fetch.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_user_entry_ttl_capped_at_input_jwt_lifetime(self):
+        """Cached user auth must not outlive the input user JWT."""
+        token_cache = MagicMock()
+        token_cache.get.return_value = None
+        payload = base64.urlsafe_b64encode(
+            json.dumps({"exp": int(time.time()) + 60}).encode()
+        ).rstrip(b"=")
+        user_jwt = f"e30.{payload.decode()}.sig"
+
+        with patch.dict(os.environ, {"APPFND_CONHOS_LANDSCAPE": "eu10"}):
+            with (
+                patch(
+                    "sap_cloud_sdk.agentgateway._lob.get_ias_user_fragment_name",
+                    return_value="sap-managed-runtime-agw-subscriber-ias-user-abc",
+                ),
+                patch(
+                    "sap_cloud_sdk.agentgateway._lob._fetch_auth_token",
+                    return_value=("user-token", "https://agw.example.com"),
+                ),
+            ):
+                await fetch_user_auth(user_jwt, "tenant-sub", token_cache=token_cache)
+
+        ttls = [c.kwargs["ttl_seconds"] for c in token_cache.set.call_args_list]
+        assert len(ttls) == 2
+        assert all(1 <= t <= 60 for t in ttls)
 
     @pytest.mark.asyncio
     async def test_shared_cache_survives_fresh_client_user(self):

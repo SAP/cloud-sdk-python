@@ -12,6 +12,7 @@ from sap_cloud_sdk.agentgateway._token_cache import (
     _parse_jwt_exp,
     compute_ttl_seconds,
     compute_ttl_seconds_from_bearer,
+    compute_user_ttl_seconds,
     user_cache_key,
 )
 
@@ -166,6 +167,39 @@ class TestComputeTtlSecondsFromBearer:
             result = compute_ttl_seconds_from_bearer(auth_header, fallback_ttl=300.0)
         # Raw 60 s, not 60 - 30 = 30
         assert result == 60
+
+
+class TestComputeUserTtlSeconds:
+    """Tests for capping a user entry's TTL at the input JWT's lifetime."""
+
+    def test_input_expiring_first_caps_ttl(self):
+        """Input JWT with less lifetime than the exchanged token caps the TTL."""
+        jwt = _make_jwt({"exp": 1060})
+        with patch(
+            "sap_cloud_sdk.agentgateway._token_cache.time.time", return_value=1000.0
+        ):
+            assert compute_user_ttl_seconds(jwt, exchanged_ttl=3600) == 60
+
+    def test_exchanged_token_expiring_first_keeps_ttl(self):
+        """Input JWT outliving the exchanged token keeps the exchanged TTL."""
+        jwt = _make_jwt({"exp": 10000})
+        with patch(
+            "sap_cloud_sdk.agentgateway._token_cache.time.time", return_value=1000.0
+        ):
+            assert compute_user_ttl_seconds(jwt, exchanged_ttl=300) == 300
+
+    def test_input_without_exp_keeps_exchanged_ttl(self):
+        """Opaque input or JWT without exp keeps the exchanged TTL."""
+        assert compute_user_ttl_seconds("opaque-token", exchanged_ttl=300) == 300
+        assert compute_user_ttl_seconds(_make_jwt({"sub": "u"}), 300) == 300
+
+    def test_already_expired_input_clamps_to_one(self):
+        """An expired input JWT yields the minimum TTL of one second."""
+        jwt = _make_jwt({"exp": 500})
+        with patch(
+            "sap_cloud_sdk.agentgateway._token_cache.time.time", return_value=1000.0
+        ):
+            assert compute_user_ttl_seconds(jwt, exchanged_ttl=3600) == 1
 
 
 class TestUserCacheKey:

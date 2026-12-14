@@ -110,6 +110,18 @@ def compute_ttl_seconds_from_bearer(auth_header: str, fallback_ttl: float) -> in
     return max(1, int(fallback_ttl))
 
 
+def compute_user_ttl_seconds(user_jwt: str, exchanged_ttl: int) -> int:
+    """Cap an exchanged-token TTL at the remaining lifetime of the input user JWT.
+
+    User entries are keyed on the input JWT, so they must not outlive it. An
+    opaque input without an `exp` claim keeps `exchanged_ttl`. Clamped to >= 1.
+    """
+    exp = _parse_jwt_exp(user_jwt)
+    if exp is None:
+        return exchanged_ttl
+    return max(1, min(exchanged_ttl, int(exp - time.time())))
+
+
 def user_cache_key(user_jwt: str, scope: str) -> str:
     """Derive a short, stable cache key from `(user_jwt, scope)` via sha256."""
     material = f"{user_jwt}|{scope}"

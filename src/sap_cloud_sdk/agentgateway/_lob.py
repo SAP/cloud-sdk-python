@@ -53,6 +53,7 @@ from sap_cloud_sdk.agentgateway._models import (
 )
 from sap_cloud_sdk.agentgateway._token_cache import (
     compute_ttl_seconds_from_bearer,
+    compute_user_ttl_seconds,
     user_cache_key,
 )
 from sap_cloud_sdk.agentgateway._url import _require_same_origin
@@ -299,7 +300,10 @@ async def fetch_user_auth(
     token, gateway_url = await loop.run_in_executor(None, _fetch_user_auth_sync)
 
     if token_cache is not None:
-        ttl = compute_ttl_seconds_from_bearer(token, DEFAULT_FALLBACK_TOKEN_TTL_SECONDS)
+        ttl = compute_user_ttl_seconds(
+            user_token,
+            compute_ttl_seconds_from_bearer(token, DEFAULT_FALLBACK_TOKEN_TTL_SECONDS),
+        )
         token_cache.set(CACHE_NS_LOB_USER_TOKEN, cache_key, token, ttl_seconds=ttl)
         token_cache.set(
             CACHE_NS_LOB_USER_GATEWAY_URL, cache_key, gateway_url, ttl_seconds=ttl

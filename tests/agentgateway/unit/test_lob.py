@@ -1,7 +1,10 @@
 """Unit tests for LoB agent flow."""
 
+import base64
+import json
 import logging
 import os
+import time
 from unittest.mock import patch, MagicMock, AsyncMock
 
 from sap_cloud_sdk.destination import Destination
@@ -36,8 +39,10 @@ from sap_cloud_sdk.agentgateway._models import (
     MCPTool,
     MCPToolFilter,
 )
-from sap_cloud_sdk.agentgateway._token_cache import _GatewayUrlCache, _TokenCache
-from sap_cloud_sdk.agentgateway.config import ClientConfig
+from sap_cloud_sdk.core.resilience.cache._cache import Cache
+from sap_cloud_sdk.core.resilience.cache._config import CacheConfig
+from sap_cloud_sdk.core.resilience.cache._isolation import IsolationStrategy
+from sap_cloud_sdk.core.telemetry import Module
 from sap_cloud_sdk.destination import ConsumptionOptions, ConsumptionLevel
 from sap_cloud_sdk.agentgateway.exceptions import (
     AgentGatewaySDKError,
@@ -392,10 +397,38 @@ class TestFetchSystemAuth:
 
     @pytest.mark.asyncio
     async def test_reuses_cached_system_auth(self):
-        """Reuse tenant-scoped system auth until it expires."""
-        token_cache = _TokenCache(ClientConfig())
-        gateway_url_cache = _GatewayUrlCache()
+        """Reuse tenant-scoped system auth (token + gateway URL) until it expires."""
+        token_cache = Cache(
+            CacheConfig(isolation_strategy=IsolationStrategy.TENANT),
+            module=Module.AGENTGATEWAY,
+        )
 
+        with patch.dict(os.environ, {"APPFND_CONHOS_LANDSCAPE": "eu10"}):
+            with (
+                patch(
+                    "sap_cloud_sdk.agentgateway._lob.get_ias_fragment_name",
+                    return_value="sap-managed-runtime-agw-subscriber-ias-abc",
+                ),
+                patch(
+                    "sap_cloud_sdk.agentgateway._lob._fetch_auth_token",
+                    return_value=("system-token", "https://agw.example.com"),
+                ) as mock_fetch,
+            ):
+                first = await fetch_system_auth("tenant-sub", token_cache=token_cache)
+                second = await fetch_system_auth("tenant-sub", token_cache=token_cache)
+
+        assert first == ("system-token", "https://agw.example.com")
+        assert second == ("system-token", "https://agw.example.com")
+        mock_fetch.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_shared_cache_survives_fresh_client_system(self):
+        """A new client (fresh Cache instance) still hits the shared backend.
+
+        Regression for the per-request client: the token AND its gateway URL
+        both live in the process-wide module backend, so a second call through
+        a brand-new Cache instance serves both from cache without re-fetching.
+        """
         with patch.dict(os.environ, {"APPFND_CONHOS_LANDSCAPE": "eu10"}):
             with (
                 patch(
@@ -409,32 +442,22 @@ class TestFetchSystemAuth:
             ):
                 first = await fetch_system_auth(
                     "tenant-sub",
-                    token_cache=token_cache,
-                    gateway_url_cache=gateway_url_cache,
+                    token_cache=Cache(
+                        CacheConfig(isolation_strategy=IsolationStrategy.TENANT),
+                        module=Module.AGENTGATEWAY,
+                    ),
                 )
                 second = await fetch_system_auth(
                     "tenant-sub",
-                    token_cache=token_cache,
-                    gateway_url_cache=gateway_url_cache,
+                    token_cache=Cache(
+                        CacheConfig(isolation_strategy=IsolationStrategy.TENANT),
+                        module=Module.AGENTGATEWAY,
+                    ),
                 )
 
         assert first == ("system-token", "https://agw.example.com")
         assert second == ("system-token", "https://agw.example.com")
         mock_fetch.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_raises_when_only_token_cache_provided(self):
-        """Raise ValueError when token_cache given without gateway_url_cache."""
-        with pytest.raises(ValueError, match="both be provided or both be None"):
-            await fetch_system_auth(
-                "tenant-sub", token_cache=_TokenCache(ClientConfig())
-            )
-
-    @pytest.mark.asyncio
-    async def test_raises_when_only_gateway_url_cache_provided(self):
-        """Raise ValueError when gateway_url_cache given without token_cache."""
-        with pytest.raises(ValueError, match="both be provided or both be None"):
-            await fetch_system_auth("tenant-sub", gateway_url_cache=_GatewayUrlCache())
 
 
 # ============================================================
@@ -483,10 +506,69 @@ class TestFetchUserAuth:
 
     @pytest.mark.asyncio
     async def test_reuses_cached_user_auth(self):
-        """Reuse tenant-scoped user auth until it expires."""
-        token_cache = _TokenCache(ClientConfig())
-        gateway_url_cache = _GatewayUrlCache()
+        """Reuse tenant-scoped user auth (token + gateway URL) until it expires."""
+        token_cache = Cache(
+            CacheConfig(isolation_strategy=IsolationStrategy.TENANT_USER),
+            module=Module.AGENTGATEWAY,
+        )
 
+        with patch.dict(os.environ, {"APPFND_CONHOS_LANDSCAPE": "eu10"}):
+            with (
+                patch(
+                    "sap_cloud_sdk.agentgateway._lob.get_ias_user_fragment_name",
+                    return_value="sap-managed-runtime-agw-subscriber-ias-user-abc",
+                ),
+                patch(
+                    "sap_cloud_sdk.agentgateway._lob._fetch_auth_token",
+                    return_value=("user-token", "https://agw.example.com"),
+                ) as mock_fetch,
+            ):
+                first = await fetch_user_auth(
+                    "user-jwt", "tenant-sub", token_cache=token_cache
+                )
+                second = await fetch_user_auth(
+                    "user-jwt", "tenant-sub", token_cache=token_cache
+                )
+
+        assert first == ("user-token", "https://agw.example.com")
+        assert second == ("user-token", "https://agw.example.com")
+        mock_fetch.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_user_entry_ttl_capped_at_input_jwt_lifetime(self):
+        """Cached user auth must not outlive the input user JWT."""
+        token_cache = MagicMock()
+        token_cache.get.return_value = None
+        payload = base64.urlsafe_b64encode(
+            json.dumps({"exp": int(time.time()) + 60}).encode()
+        ).rstrip(b"=")
+        user_jwt = f"e30.{payload.decode()}.sig"
+
+        with patch.dict(os.environ, {"APPFND_CONHOS_LANDSCAPE": "eu10"}):
+            with (
+                patch(
+                    "sap_cloud_sdk.agentgateway._lob.get_ias_user_fragment_name",
+                    return_value="sap-managed-runtime-agw-subscriber-ias-user-abc",
+                ),
+                patch(
+                    "sap_cloud_sdk.agentgateway._lob._fetch_auth_token",
+                    return_value=("user-token", "https://agw.example.com"),
+                ),
+            ):
+                await fetch_user_auth(user_jwt, "tenant-sub", token_cache=token_cache)
+
+        ttls = [c.kwargs["ttl_seconds"] for c in token_cache.set.call_args_list]
+        assert len(ttls) == 2
+        assert all(1 <= t <= 60 for t in ttls)
+
+    @pytest.mark.asyncio
+    async def test_shared_cache_survives_fresh_client_user(self):
+        """A new client (fresh Cache instance) still hits the shared backend.
+
+        Regression for the per-request client: token and gateway URL both live
+        in the process-wide module backend, so a second call through a
+        brand-new Cache instance serves both from cache without re-fetching.
+        """
         with patch.dict(os.environ, {"APPFND_CONHOS_LANDSCAPE": "eu10"}):
             with (
                 patch(
@@ -501,35 +583,23 @@ class TestFetchUserAuth:
                 first = await fetch_user_auth(
                     "user-jwt",
                     "tenant-sub",
-                    token_cache=token_cache,
-                    gateway_url_cache=gateway_url_cache,
+                    token_cache=Cache(
+                        CacheConfig(isolation_strategy=IsolationStrategy.TENANT_USER),
+                        module=Module.AGENTGATEWAY,
+                    ),
                 )
                 second = await fetch_user_auth(
                     "user-jwt",
                     "tenant-sub",
-                    token_cache=token_cache,
-                    gateway_url_cache=gateway_url_cache,
+                    token_cache=Cache(
+                        CacheConfig(isolation_strategy=IsolationStrategy.TENANT_USER),
+                        module=Module.AGENTGATEWAY,
+                    ),
                 )
 
         assert first == ("user-token", "https://agw.example.com")
         assert second == ("user-token", "https://agw.example.com")
         mock_fetch.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_raises_when_only_token_cache_provided(self):
-        """Raise ValueError when token_cache given without gateway_url_cache."""
-        with pytest.raises(ValueError, match="both be provided or both be None"):
-            await fetch_user_auth(
-                "user-jwt", "tenant-sub", token_cache=_TokenCache(ClientConfig())
-            )
-
-    @pytest.mark.asyncio
-    async def test_raises_when_only_gateway_url_cache_provided(self):
-        """Raise ValueError when gateway_url_cache given without token_cache."""
-        with pytest.raises(ValueError, match="both be provided or both be None"):
-            await fetch_user_auth(
-                "user-jwt", "tenant-sub", gateway_url_cache=_GatewayUrlCache()
-            )
 
 
 # ============================================================
@@ -2117,3 +2187,144 @@ class TestGetIasClientIdLob:
         ):
             with pytest.raises(EnvironmentError, match="APPFND_CONHOS_LANDSCAPE"):
                 get_ias_client_id_lob()
+
+
+# ============================================================
+# Test: Cache isolation and kill-switch (LoB flow)
+# ============================================================
+
+
+class TestLobCacheIsolation:
+    """Verify cross-tenant and cross-user isolation, and CLOUD_SDK_CACHE_DISABLED."""
+
+    @pytest.mark.asyncio
+    async def test_different_tenants_do_not_share_system_auth(self):
+        """Two different tenant_subdomains must each fetch independently."""
+        token_cache = Cache(
+            CacheConfig(isolation_strategy=IsolationStrategy.TENANT),
+            module=Module.AGENTGATEWAY,
+        )
+
+        results = []
+
+        def fake_fetch(ias_dest, subdomain, opts):
+            token = f"token-for-{subdomain}"
+            results.append(token)
+            return (token, "https://agw.example.com")
+
+        with (
+            patch.dict(os.environ, {"APPFND_CONHOS_LANDSCAPE": "eu10"}),
+            patch(
+                "sap_cloud_sdk.agentgateway._lob.get_ias_fragment_name",
+                return_value="sap-managed-runtime-agw-subscriber-ias-abc",
+            ),
+            patch(
+                "sap_cloud_sdk.agentgateway._lob._fetch_auth_token",
+                side_effect=fake_fetch,
+            ),
+        ):
+            r1 = await fetch_system_auth("tenant-a", token_cache=token_cache)
+            r2 = await fetch_system_auth("tenant-b", token_cache=token_cache)
+
+        assert r1[0] == "token-for-tenant-a"
+        assert r2[0] == "token-for-tenant-b"
+        assert len(results) == 2
+
+    @pytest.mark.asyncio
+    async def test_different_user_jwts_do_not_collide(self):
+        """Two different user_jwts for the same tenant must not share a cache entry."""
+        token_cache = Cache(
+            CacheConfig(isolation_strategy=IsolationStrategy.TENANT_USER),
+            module=Module.AGENTGATEWAY,
+        )
+
+        results = []
+
+        def fake_fetch(ias_dest, subdomain, opts):
+            token = f"token-for-{opts.user_token[:5]}"
+            results.append(token)
+            return (token, "https://agw.example.com")
+
+        with (
+            patch.dict(os.environ, {"APPFND_CONHOS_LANDSCAPE": "eu10"}),
+            patch(
+                "sap_cloud_sdk.agentgateway._lob.get_ias_user_fragment_name",
+                return_value="sap-managed-runtime-agw-subscriber-ias-user-abc",
+            ),
+            patch(
+                "sap_cloud_sdk.agentgateway._lob._fetch_auth_token",
+                side_effect=fake_fetch,
+            ),
+        ):
+            r1 = await fetch_user_auth("alice-jwt", "tenant-a", token_cache=token_cache)
+            r2 = await fetch_user_auth("bob-j-jwt", "tenant-a", token_cache=token_cache)
+
+        assert r1[0] != r2[0]
+        assert len(results) == 2
+
+    @pytest.mark.asyncio
+    async def test_different_user_jwts_do_not_collide_without_context(self):
+        """With no runtime context (no bootstrap), the explicit sha256(user|tenant)
+        key alone must still keep two users apart — the context segment is empty
+        for both, so isolation rests entirely on the key."""
+        token_cache = Cache(
+            CacheConfig(isolation_strategy=IsolationStrategy.TENANT_USER),
+            module=Module.AGENTGATEWAY,
+        )
+
+        results = []
+
+        def fake_fetch(ias_dest, subdomain, opts):
+            token = f"token-for-{opts.user_token[:5]}"
+            results.append(token)
+            return (token, "https://agw.example.com")
+
+        # No context is set in this test, so build_isolation_key() yields "".
+        with (
+            patch.dict(os.environ, {"APPFND_CONHOS_LANDSCAPE": "eu10"}),
+            patch(
+                "sap_cloud_sdk.agentgateway._lob.get_ias_user_fragment_name",
+                return_value="sap-managed-runtime-agw-subscriber-ias-user-abc",
+            ),
+            patch(
+                "sap_cloud_sdk.agentgateway._lob._fetch_auth_token",
+                side_effect=fake_fetch,
+            ),
+        ):
+            r1 = await fetch_user_auth("alice-jwt", "tenant-a", token_cache=token_cache)
+            r2 = await fetch_user_auth("bob-j-jwt", "tenant-a", token_cache=token_cache)
+            # Same user again -> cache hit, no third fetch.
+            r1b = await fetch_user_auth(
+                "alice-jwt", "tenant-a", token_cache=token_cache
+            )
+
+        assert r1[0] != r2[0]
+        assert r1b[0] == r1[0]
+        assert len(results) == 2
+
+    @pytest.mark.asyncio
+    async def test_cache_disabled_env_forces_refetch(self):
+        """CLOUD_SDK_CACHE_DISABLED=true must bypass the cache on every call."""
+        token_cache = Cache(
+            CacheConfig(isolation_strategy=IsolationStrategy.TENANT),
+            module=Module.AGENTGATEWAY,
+        )
+
+        with (
+            patch.dict(
+                os.environ,
+                {"APPFND_CONHOS_LANDSCAPE": "eu10", "CLOUD_SDK_CACHE_DISABLED": "true"},
+            ),
+            patch(
+                "sap_cloud_sdk.agentgateway._lob.get_ias_fragment_name",
+                return_value="sap-managed-runtime-agw-subscriber-ias-abc",
+            ),
+            patch(
+                "sap_cloud_sdk.agentgateway._lob._fetch_auth_token",
+                return_value=("fresh-token", "https://agw.example.com"),
+            ) as mock_fetch,
+        ):
+            await fetch_system_auth("tenant-a", token_cache=token_cache)
+            await fetch_system_auth("tenant-a", token_cache=token_cache)
+
+        assert mock_fetch.call_count == 2

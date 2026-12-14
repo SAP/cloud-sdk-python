@@ -121,6 +121,27 @@ class TestMcpToolToLangchainStructure:
 
         assert lc_tool.args_schema is not None
 
+    def test_empty_input_schema_does_not_produce_kwargs_field(self):
+        """No-parameter tools must not expose a 'kwargs' field in the inferred schema.
+
+        When args_schema=None was passed, LangChain inferred the schema from the
+        inner 'async def run(**kwargs)' signature and produced {"kwargs": {...}}.
+        The LLM then sent {"kwargs": {}} to the MCP server, triggering a
+        ValidationError on strict servers.  The fix passes an explicit empty Pydantic
+        model so LangChain never falls back to signature inference.
+        """
+        tool = MCPTool(
+            name="getToolList",
+            server_name="server",
+            description="No params",
+            input_schema={},
+            url="https://example.com/mcp",
+        )
+        lc_tool = mcp_tool_to_langchain(tool, AsyncMock(return_value="ok"), lambda: "token")
+
+        assert lc_tool.args_schema is not None
+        assert "kwargs" not in lc_tool.args_schema.model_fields
+
 
 class TestMcpToolToLangchainTypeMapping:
     """Tests that JSON Schema types are mapped to the correct Python types."""

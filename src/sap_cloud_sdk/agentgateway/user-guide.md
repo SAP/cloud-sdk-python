@@ -217,6 +217,35 @@ The SDK discovers resources via BTP Destination Service fragments filtered by th
 
 The maximum number of concurrent fetches is controlled by `ClientConfig.max_concurrent_tasks` (default: `15`). Lower it if you need to reduce connection pressure on the gateway or increase it to improve performance when dealing with many fragments.
 
+System and user tokens are cached across calls and across client instances. See [Token Caching](#token-caching).
+
+## Token Caching
+
+System tokens and exchanged user tokens are cached through the shared SDK cache (see the [Cache user guide](../core/resilience/cache/user-guide.md)). The Agent Gateway module uses a process-wide backend, so cached entries survive creating a new `AgentGatewayClient` for every request, which is the common pattern in request handlers. The LoB gateway URL is cached together with its token and expires with it.
+
+| Token | Cache | Isolation strategy | Cache key |
+| ----- | ----- | ------------------ | --------- |
+| System (Customer flow) | tenant cache | `TENANT` | `client_id` |
+| System (LoB flow) | tenant cache | `TENANT` | `tenant_subdomain` |
+| User (Customer flow) | user cache | `TENANT_USER` | first 16 hex characters of `sha256(user_jwt\|client_id)` |
+| User (LoB flow) | user cache | `TENANT_USER` | first 16 hex characters of `sha256(user_jwt\|tenant_subdomain)` |
+
+- **Expiry:** taken from the token response (`expires_at`, `expires_in`) or from the `exp` claim of the token. If none is available, 300 seconds are used. The cache subtracts its own expiry buffer (30 seconds by default, `CacheConfig.expiry_buffer_seconds`) once.
+- **Isolation:** the key above always separates tenants and users. When the runtime context is populated (for example by `bootstrap()`), the tenant and user from that context are added to the key as an additional segment. Without runtime context, isolation relies on the key alone. The isolation strategy is set by the SDK for each cache and cannot be changed through `cache_config`. Raw user tokens are never part of a key.
+- **Refreshed tokens:** a user token that is refreshed by the caller is a new cache entry, so the first call with it exchanges again.
+- **Scope:** the default backend is in process memory. Every process or replica keeps its own entries and starts empty. To share entries between replicas, pass a custom backend through `cache_config` (see [Custom Backend](../core/resilience/cache/user-guide.md#custom-backend-multi-instance-deployments)). Tokens are stored in that backend, so it must be trusted and secured.
+- **Disabling:** set `CLOUD_SDK_CACHE_DISABLED=true` to disable the cache for the whole SDK. The variable always wins over configuration. To disable caching for one client only, pass `CacheConfig(enabled=False)`.
+
+```python
+from sap_cloud_sdk.agentgateway import create_client
+from sap_cloud_sdk.core.resilience.cache import CacheConfig
+
+agw_client = create_client(
+    tenant_subdomain="my-tenant",
+    cache_config=CacheConfig(expiry_buffer_seconds=60),
+)
+```
+
 ## API
 
 ### Factory Function
@@ -225,25 +254,23 @@ The maximum number of concurrent fetches is controlled by `ClientConfig.max_conc
 def create_client(
     tenant_subdomain: str | Callable[[], str] | None = None,
     config: ClientConfig | None = None,
+    cache_config: CacheConfig | None = None,
 ) -> AgentGatewayClient
 ```
 
 - `tenant_subdomain`: Required for LoB agents, ignored for Customer agents. Can be a string or callable.
-- `config`: Optional `ClientConfig` used to control HTTP timeout and in-memory token cache behavior.
+- `config`: Optional `ClientConfig` used to control HTTP timeout and concurrency.
+- `cache_config`: Optional `CacheConfig` for the token cache (expiry buffer, backend, enabled flag). The isolation strategy is always set by the SDK. See [Token Caching](#token-caching).
 
 ### ClientConfig
 
-Use `ClientConfig` to tune request timeouts and token cache behavior for a client instance.
+Use `ClientConfig` to tune request timeouts and concurrency for a client instance.
 
 ```python
 from sap_cloud_sdk.agentgateway import ClientConfig, create_client
 
 config = ClientConfig(
     timeout=30.0,
-    fallback_token_ttl_seconds=300.0,
-    token_expiry_buffer_seconds=30.0,
-    max_system_token_cache_size=32,
-    max_user_token_cache_size=256,
     max_concurrent_tasks=15,
 )
 
@@ -251,13 +278,14 @@ agw_client = create_client(tenant_subdomain="my-tenant", config=config)
 ```
 
 - `timeout`: HTTP timeout in seconds for token requests, MCP calls, and agent card fetches. Default: `60.0`.
-- `fallback_token_ttl_seconds`: Used when the token response does not include expiry metadata. Default: `300.0`.
-- `token_expiry_buffer_seconds`: Safety buffer subtracted from explicit token expiries before a cached token is reused. Default: `30.0`.
-- `max_system_token_cache_size`: Maximum number of cached system tokens per client instance. Default: `32`.
-- `max_user_token_cache_size`: Maximum number of cached exchanged user tokens per client instance. Default: `256`.
 - `max_concurrent_tasks`: Maximum number of MCP tool and agent card fetches that run concurrently during `list_mcp_tools` and `list_agent_cards`. Default: `15`.
 
-The SDK keeps token caches per `AgentGatewayClient` instance and reuses valid cached tokens for repeated authentication calls. System and user token caches are bounded independently with least-recently-used eviction.
+The following fields are **deprecated and have no effect**. They are still accepted so that existing code keeps working, and they may be removed in a future major version. Token expiry, buffering and sizing are now handled by the shared cache; see [Token Caching](#token-caching) and `cache_config`.
+
+- `fallback_token_ttl_seconds`: now fixed at `300.0` seconds, used when a token carries no expiry information.
+- `token_expiry_buffer_seconds`: replaced by `CacheConfig.expiry_buffer_seconds` (default `30` seconds).
+- `max_system_token_cache_size`: replaced by `CacheConfig.max_size`, which is fixed by the first client created in the process.
+- `max_user_token_cache_size`: replaced by `CacheConfig.max_size`, which is fixed by the first client created in the process.
 
 ### AgentGatewayClient
 

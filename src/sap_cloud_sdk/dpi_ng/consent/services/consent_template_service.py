@@ -53,7 +53,7 @@ class ConsentTemplateService:
         """
         logger.info("Invoked ConsentTemplateService.list_templates")
         result = _apply_query(
-            self._client.query(_SVC, self.ConsentTemplate), query
+            self._client.query(_SVC, self.ConsentTemplate), query, self.ConsentTemplate
         ).all()
         logger.info("Exiting ConsentTemplateService.list_templates")
         return result
@@ -206,7 +206,7 @@ class ConsentTemplateService:
         """
         logger.info("Invoked ConsentTemplateService.list_template_texts")
         result = _apply_query(
-            self._client.query(_SVC, self.ConsentTemplateText), query
+            self._client.query(_SVC, self.ConsentTemplateText), query, self.ConsentTemplateText
         ).all()
         logger.info("Exiting ConsentTemplateService.list_template_texts")
         return result
@@ -316,7 +316,7 @@ class ConsentTemplateService:
         """
         logger.info("Invoked ConsentTemplateService.list_third_party_pers_data")
         result = _apply_query(
-            self._client.query(_SVC, self.TemplateThirdPartyPersData), query
+            self._client.query(_SVC, self.TemplateThirdPartyPersData), query, self.TemplateThirdPartyPersData
         ).all()
         logger.info("Exiting ConsentTemplateService.list_third_party_pers_data")
         return result

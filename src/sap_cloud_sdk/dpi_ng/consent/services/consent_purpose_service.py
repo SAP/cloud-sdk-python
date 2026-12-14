@@ -52,7 +52,7 @@ class ConsentPurposeService:
         """
         logger.info("Invoked ConsentPurposeService.list_purposes")
         result = _apply_query(
-            self._client.query(_SVC, self.ConsentPurpose), query
+            self._client.query(_SVC, self.ConsentPurpose), query, self.ConsentPurpose
         ).all()
         logger.info("Exiting ConsentPurposeService.list_purposes")
         return result
@@ -201,7 +201,7 @@ class ConsentPurposeService:
         """
         logger.info("Invoked ConsentPurposeService.list_purpose_texts")
         result = _apply_query(
-            self._client.query(_SVC, self.ConsentPurposeText), query
+            self._client.query(_SVC, self.ConsentPurposeText), query, self.ConsentPurposeText
         ).all()
         logger.info("Exiting ConsentPurposeService.list_purpose_texts")
         return result

@@ -1,5 +1,6 @@
 """Configuration for Agent Gateway client."""
 
+import warnings
 from dataclasses import dataclass
 
 DEFAULT_TIMEOUT_SECONDS = 60.0
@@ -49,4 +50,20 @@ class ClientConfig:
             raise ValueError(
                 f"token_expiry_buffer_seconds ({self.token_expiry_buffer_seconds}) "
                 f"must be less than fallback_token_ttl_seconds ({self.fallback_token_ttl_seconds})"
+            )
+
+        deprecated = {
+            "fallback_token_ttl_seconds": DEFAULT_FALLBACK_TOKEN_TTL_SECONDS,
+            "token_expiry_buffer_seconds": DEFAULT_TOKEN_EXPIRY_BUFFER_SECONDS,
+            "max_system_token_cache_size": DEFAULT_MAX_SYSTEM_TOKEN_CACHE_SIZE,
+            "max_user_token_cache_size": DEFAULT_MAX_USER_TOKEN_CACHE_SIZE,
+        }
+        ignored = [n for n, d in deprecated.items() if getattr(self, n) != d]
+        if ignored:
+            warnings.warn(
+                f"ClientConfig fields {', '.join(ignored)} are deprecated and "
+                "ignored. Use the `cache_config` parameter of create_client() "
+                "to tune caching.",
+                DeprecationWarning,
+                stacklevel=3,
             )

@@ -207,7 +207,7 @@ The SDK discovers resources via BTP Destination Service fragments filtered by th
 - **Supported:** Yes (LoB flow); N/A (Customer flow)
 - **Authentication:** IAS (IAS via Destination Service for LoB flow; mTLS for Customer flow)
 - **How to use:**
-  - **LoB flow:** Pass `tenant_subdomain` to `create_client()`. All subsequent calls on that client instance use the subscriber tenant context.
+  - **LoB flow:** Pass `tenant_subdomain` to `create_client()`. All subsequent calls on that client instance use the subscriber tenant context. Tokens and the gateway URL are cached per tenant in a process-wide cache (see [Token Caching](#token-caching)).
   - **Customer flow:** N/A
 - **Further reading:** N/A
 

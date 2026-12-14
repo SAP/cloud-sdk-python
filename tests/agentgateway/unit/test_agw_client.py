@@ -823,20 +823,86 @@ class TestCallMcpTool:
     """Tests for call_mcp_tool method on AgentGatewayClient."""
 
     @pytest.mark.asyncio
-    async def test_missing_user_token_raises(self, mock_tool):
-        """Raise AgentGatewaySDKError when user_token is missing for LoB flow."""
-        with patch(
-            "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials",
-            return_value=None,
-        ), patch(
-            "sap_cloud_sdk.agentgateway.agw_client.fetch_system_auth",
-            new_callable=AsyncMock,
-            return_value=("system-token", "https://agw.example.com"),
+    @pytest.mark.parametrize("user_token", [None, ""])
+    async def test_lob_without_user_token_uses_system_auth(
+        self, mock_tool, user_token
+    ):
+        """Use system auth (no token exchange) when user_token is omitted for LoB flow."""
+        with (
+            patch(
+                "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials",
+                return_value=None,
+            ),
+            patch(
+                "sap_cloud_sdk.agentgateway.agw_client.fetch_system_auth",
+                new_callable=AsyncMock,
+                return_value=("system-token", "https://agw.example.com"),
+            ) as mock_system,
+            patch(
+                "sap_cloud_sdk.agentgateway.agw_client.fetch_user_auth",
+                new_callable=AsyncMock,
+            ) as mock_user,
+            patch(
+                "sap_cloud_sdk.agentgateway.agw_client.call_mcp_tool_lob",
+                new_callable=AsyncMock,
+                return_value="result",
+            ) as mock_lob,
         ):
             agw_client = create_client(tenant_subdomain="my-tenant")
 
-            with pytest.raises(AgentGatewaySDKError, match="user_token is required"):
-                await agw_client.call_mcp_tool(tool=mock_tool, user_token="")
+            result = await agw_client.call_mcp_tool(
+                tool=mock_tool, user_token=user_token, param1="value1"
+            )
+
+            assert result == "result"
+            mock_system.assert_awaited_once()
+            mock_user.assert_not_called()
+            mock_lob.assert_called_once_with(
+                mock_tool,
+                "system-token",
+                60.0,
+                "https://agw.example.com",
+                (),
+                param1="value1",
+            )
+
+    @pytest.mark.asyncio
+    async def test_lob_without_user_token_omitted_kwarg(self, mock_tool):
+        """call_mcp_tool can be called without passing user_token at all (LoB)."""
+        with (
+            patch(
+                "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials",
+                return_value=None,
+            ),
+            patch(
+                "sap_cloud_sdk.agentgateway.agw_client.fetch_system_auth",
+                new_callable=AsyncMock,
+                return_value=("system-token", "https://agw.example.com"),
+            ),
+            patch(
+                "sap_cloud_sdk.agentgateway.agw_client.call_mcp_tool_lob",
+                new_callable=AsyncMock,
+                return_value="result",
+            ) as mock_lob,
+        ):
+            agw_client = create_client(tenant_subdomain="my-tenant")
+
+            assert await agw_client.call_mcp_tool(tool=mock_tool) == "result"
+            assert mock_lob.call_args.args[1] == "system-token"
+
+    @pytest.mark.asyncio
+    async def test_lob_without_user_token_missing_tenant_raises(self, mock_tool):
+        """System-auth fallback still fails closed when tenant_subdomain is missing."""
+        with patch(
+            "sap_cloud_sdk.agentgateway.agw_client.detect_customer_agent_credentials",
+            return_value=None,
+        ):
+            agw_client = create_client()
+
+            with pytest.raises(
+                AgentGatewaySDKError, match="tenant_subdomain is required"
+            ):
+                await agw_client.call_mcp_tool(tool=mock_tool)
 
     @pytest.mark.asyncio
     async def test_whitespace_user_token_raises(self, mock_tool):

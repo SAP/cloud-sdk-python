@@ -4,7 +4,8 @@ The Agent Gateway SDK enables agents to discover and invoke MCP tools.
 It automatically detects agent type (LoB vs Customer) based on credential
 file presence.
 
-- LoB agents: Use BTP Destination Service, require tenant_subdomain and user_token
+- LoB agents: Use BTP Destination Service, require tenant_subdomain
+  (user_token is optional and enables principal propagation)
 - Customer agents: Use file-based credentials with mTLS authentication
 
 Usage (LoB agent):

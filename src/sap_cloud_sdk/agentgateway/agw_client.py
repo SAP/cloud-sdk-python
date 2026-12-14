@@ -601,37 +601,42 @@ class AgentGatewayClient:
         Automatically detects agent type (LoB vs Customer) based on
         credential file presence.
 
-        For LoB agents: Uses Phase 2 auth (user-scoped) via BTP Destination Service
-            token exchange. Principal propagation ensures LoB systems see user identity.
-        For Customer agents: Uses mTLS + jwt-bearer grant to exchange user token
-            for AGW-scoped token with user identity preserved. If user_token is not
-            provided, falls back to system token (no principal propagation).
+        For LoB agents: If user_token is provided, uses Phase 2 auth (user-scoped)
+            via BTP Destination Service token exchange, so LoB systems see the user
+            identity. Otherwise uses Phase 1 auth (client-scoped, no principal
+            propagation).
+        For Customer agents: If user_token is provided, uses mTLS + jwt-bearer grant
+            to exchange it for an AGW-scoped token with user identity preserved.
+            Otherwise uses the mTLS system token (no principal propagation).
 
         Args:
             tool: MCPTool object (from list_mcp_tools).
-            user_token: User's JWT for principal propagation.
+            user_token: Optional user JWT for principal propagation.
                 Can be a string or a callable returning a string.
-                Required for LoB agents.
-                Optional for Customer agents (falls back to system token if not provided).
+                If omitted, the tool is invoked with system auth.
             **kwargs: Tool input parameters (passed directly to the tool).
 
         Returns:
             Tool execution result as string.
 
         Raises:
-            AgentGatewaySDKError: If user_token or tenant_subdomain is required
-                but not provided (LoB flow), or if token exchange/tool invocation fails.
+            AgentGatewaySDKError: If tenant_subdomain is required but not provided
+                (LoB flow), or if token acquisition/exchange or tool invocation fails.
 
         Example:
             ```python
             # Note: kwargs are tool-specific input parameters.
             tools = await agw_client.list_mcp_tools()
 
+            # With principal propagation:
             result = await agw_client.call_mcp_tool(
                 tool=tools[0],
                 user_token="user-jwt",
                 order_id="12345",
             )
+
+            # With system auth (no user context):
+            result = await agw_client.call_mcp_tool(tool=tools[0], order_id="12345")
             ```
         """
         try:
@@ -668,10 +673,6 @@ class AgentGatewayClient:
                     **kwargs,
                 )
 
-            if not user_token:
-                raise AgentGatewaySDKError(
-                    "user_token is required for LoB tool invocation."
-                )
             return await call_mcp_tool_lob(
                 tool,
                 auth.access_token,

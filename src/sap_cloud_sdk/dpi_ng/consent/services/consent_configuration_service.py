@@ -60,7 +60,7 @@ class ConsentConfigurationService:
             ODataError: If the OData service returns an unexpected error response.
         """
         logger.info("Invoked ConsentConfigurationService.list_third_parties")
-        result = _apply_query(self._client.query(_SVC, self.ThirdParty), query).all()
+        result = _apply_query(self._client.query(_SVC, self.ThirdParty), query, self.ThirdParty).all()
         logger.info("Exiting ConsentConfigurationService.list_third_parties")
         return result
 
@@ -161,7 +161,7 @@ class ConsentConfigurationService:
             ODataError: If the OData service returns an unexpected error response.
         """
         logger.info("Invoked ConsentConfigurationService.list_jurisdictions")
-        result = _apply_query(self._client.query(_SVC, self.Jurisdiction), query).all()
+        result = _apply_query(self._client.query(_SVC, self.Jurisdiction), query, self.Jurisdiction).all()
         logger.info("Exiting ConsentConfigurationService.list_jurisdictions")
         return result
 
@@ -263,7 +263,7 @@ class ConsentConfigurationService:
         """
         logger.info("Invoked ConsentConfigurationService.list_jurisdiction_texts")
         result = _apply_query(
-            self._client.query(_SVC, self.JurisdictionText), query
+            self._client.query(_SVC, self.JurisdictionText), query, self.JurisdictionText
         ).all()
         logger.info("Exiting ConsentConfigurationService.list_jurisdiction_texts")
         return result
@@ -353,7 +353,7 @@ class ConsentConfigurationService:
             ODataError: If the OData service returns an unexpected error response.
         """
         logger.info("Invoked ConsentConfigurationService.list_languages")
-        result = _apply_query(self._client.query(_SVC, self.Language), query).all()
+        result = _apply_query(self._client.query(_SVC, self.Language), query, self.Language).all()
         logger.info("Exiting ConsentConfigurationService.list_languages")
         return result
 
@@ -394,7 +394,7 @@ class ConsentConfigurationService:
         """
         logger.info("Invoked ConsentConfigurationService.list_language_descriptions")
         result = _apply_query(
-            self._client.query(_SVC, self.LanguageDescription), query
+            self._client.query(_SVC, self.LanguageDescription), query, self.LanguageDescription
         ).all()
         logger.info("Exiting ConsentConfigurationService.list_language_descriptions")
         return result
@@ -484,7 +484,7 @@ class ConsentConfigurationService:
             ODataError: If the OData service returns an unexpected error response.
         """
         logger.info("Invoked ConsentConfigurationService.list_source_infos")
-        result = _apply_query(self._client.query(_SVC, self.SourceInfo), query).all()
+        result = _apply_query(self._client.query(_SVC, self.SourceInfo), query, self.SourceInfo).all()
         logger.info("Exiting ConsentConfigurationService.list_source_infos")
         return result
 
@@ -585,7 +585,7 @@ class ConsentConfigurationService:
             ODataError: If the OData service returns an unexpected error response.
         """
         logger.info("Invoked ConsentConfigurationService.list_controllers")
-        result = _apply_query(self._client.query(_SVC, self.Controller), query).all()
+        result = _apply_query(self._client.query(_SVC, self.Controller), query, self.Controller).all()
         logger.info("Exiting ConsentConfigurationService.list_controllers")
         return result
 
@@ -687,7 +687,7 @@ class ConsentConfigurationService:
         """
         logger.info("Invoked ConsentConfigurationService.list_data_subject_types")
         result = _apply_query(
-            self._client.query(_SVC, self.DataSubjectType), query
+            self._client.query(_SVC, self.DataSubjectType), query, self.DataSubjectType
         ).all()
         logger.info("Exiting ConsentConfigurationService.list_data_subject_types")
         return result
@@ -797,7 +797,7 @@ class ConsentConfigurationService:
             ODataError: If the OData service returns an unexpected error response.
         """
         logger.info("Invoked ConsentConfigurationService.list_applications")
-        result = _apply_query(self._client.query(_SVC, self.Application), query).all()
+        result = _apply_query(self._client.query(_SVC, self.Application), query, self.Application).all()
         logger.info("Exiting ConsentConfigurationService.list_applications")
         return result
 
@@ -899,7 +899,7 @@ class ConsentConfigurationService:
         """
         logger.info("Invoked ConsentConfigurationService.list_master_data_sources")
         result = _apply_query(
-            self._client.query(_SVC, self.MasterDataSource), query
+            self._client.query(_SVC, self.MasterDataSource), query, self.MasterDataSource
         ).all()
         logger.info("Exiting ConsentConfigurationService.list_master_data_sources")
         return result
@@ -1010,7 +1010,7 @@ class ConsentConfigurationService:
         """
         logger.info("Invoked ConsentConfigurationService.list_outbound_channel_types")
         result = _apply_query(
-            self._client.query(_SVC, self.OutboundChannelType), query
+            self._client.query(_SVC, self.OutboundChannelType), query, self.OutboundChannelType
         ).all()
         logger.info("Exiting ConsentConfigurationService.list_outbound_channel_types")
         return result

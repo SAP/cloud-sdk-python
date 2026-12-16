@@ -53,7 +53,7 @@ class ConsentService:
             ODataError: If the OData service returns an unexpected error response.
         """
         logger.info("Invoked ConsentService.list_consents")
-        result = _apply_query(self._client.query(_SVC, self.Consent), query).all()
+        result = _apply_query(self._client.query(_SVC, self.Consent), query, self.Consent).all()
         logger.info("Exiting ConsentService.list_consents")
         return result
 

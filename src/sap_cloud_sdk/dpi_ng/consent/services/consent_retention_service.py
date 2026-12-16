@@ -49,7 +49,7 @@ class ConsentRetentionService:
         """
         logger.info("Invoked ConsentRetentionService.list_rules")
         result = _apply_query(
-            self._client.query(_SVC, self.ConsentRetentionRule), query
+            self._client.query(_SVC, self.ConsentRetentionRule), query, self.ConsentRetentionRule
         ).all()
         logger.info("Exiting ConsentRetentionService.list_rules")
         return result

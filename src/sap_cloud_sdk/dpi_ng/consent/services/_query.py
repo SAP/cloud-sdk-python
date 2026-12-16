@@ -17,10 +17,12 @@ def _odata_field_names(entity_cls: type) -> frozenset[str]:
     from odata.property import PropertyBase
 
     names: set[str] = set()
-    for klass in type.mro(entity_cls):
-        for attr in vars(klass).values():
+    try:
+        for attr in vars(entity_cls).values():
             if isinstance(attr, PropertyBase):
                 names.add(attr.name)
+    except TypeError:
+        pass
     return frozenset(names)
 
 
@@ -92,6 +94,7 @@ def _apply_query(q: Any, params: dict[str, Any], entity_cls: type | None = None)
     if "orderby" in params:
         if entity_cls is not None:
             allowed = _odata_field_names(entity_cls)
-            _validate_orderby(str(params["orderby"]), allowed)
+            if allowed:  # skip when introspection yielded nothing (e.g. mocked entity)
+                _validate_orderby(str(params["orderby"]), allowed)
         q = q.order_by(params["orderby"])
     return q

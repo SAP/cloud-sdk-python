@@ -182,16 +182,37 @@ Tests are skipped automatically when `CLOUD_SDK_CFG_DPI_NG_DEFAULT_BASE_URL` or 
 
 ### ObjectStore Integration Tests
 
-For ObjectStore integration tests, configure the following variables in `.env_integration_tests`:
+The legacy `objectstore` module is S3-only. Configure the following variables in `.env_integration_tests`:
 
 ```bash
 # ObjectStore Configuration
 CLOUD_SDK_CFG_OBJECTSTORE_DEFAULT_HOST=your-host-here
 CLOUD_SDK_CFG_OBJECTSTORE_DEFAULT_ACCESS_KEY_ID=your-access-key-id-here
-CLOUD_SDK_CFG_OBJECTSTORE_DEFAULT_SECRET_ACCESS_KEY=your-secret-access-key-kere
+CLOUD_SDK_CFG_OBJECTSTORE_DEFAULT_SECRET_ACCESS_KEY=your-secret-access-key-here
 CLOUD_SDK_CFG_OBJECTSTORE_DEFAULT_BUCKET=your-bucket-here
 CLOUD_SDK_CFG_OBJECTSTORE_DEFAULT_SSL_ENABLED=false
 ```
+
+### Object Storage (Multi-provider) Integration Tests
+
+The `object_storage` module exposes one portable client across S3, Azure Blob Storage, and GCS. Each provider is a separate binding instance under the shared `OBJECTSTORE` module prefix. Configure any subset in `.env_integration_tests`:
+
+```bash
+# Object Storage Configuration
+# S3 reuses the OBJECTSTORE_DEFAULT fields above.
+
+# Azure Blob Storage
+CLOUD_SDK_CFG_OBJECTSTORE_AZURE_CONTAINER_NAME=your-container-name-here
+CLOUD_SDK_CFG_OBJECTSTORE_AZURE_CONTAINER_URI=https://your-account.blob.core.windows.net/your-container
+CLOUD_SDK_CFG_OBJECTSTORE_AZURE_SAS_TOKEN=your-sas-token-here
+
+# Google Cloud Storage
+CLOUD_SDK_CFG_OBJECTSTORE_GCS_BASE64ENCODEDPRIVATEKEYDATA=your-base64-service-account-json-here
+CLOUD_SDK_CFG_OBJECTSTORE_GCS_PROJECTID=your-project-id-here
+CLOUD_SDK_CFG_OBJECTSTORE_GCS_BUCKET=your-bucket-name-here
+```
+
+Each provider is skipped independently when its variables are missing.
 
 ## CI Behavior
 
@@ -234,6 +255,7 @@ uv run pytest tests/destination/integration/ -v
 uv run pytest tests/dms/integration/ -v
 uv run pytest tests/dpi_ng/integration/consent/ -v
 uv run pytest tests/objectstore/integration/ -v
+uv run pytest tests/object_storage/integration/ -v
 ```
 
 ### BDD Scenarios

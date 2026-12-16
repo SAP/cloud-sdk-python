@@ -1,3 +1,8 @@
+> **Deprecated:** Use [Object Storage](../object_storage/user-guide.md) for S3,
+> Azure Blob Storage, and Google Cloud Storage. The existing package remains
+> available and emits a DeprecationWarning when constructing a client.
+> See the new guide's migration section for argument and reader changes.
+
 # ObjectStore User Guide
 
 This module provides a simple API for interacting with S3-compatible object storage.

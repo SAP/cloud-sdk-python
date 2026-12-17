@@ -51,6 +51,7 @@ plain text, and the service makes it searchable by meaning.
     - [Retrieving a full conversation thread](#retrieving-a-full-conversation-thread)
     - [Paginating through all memories](#paginating-through-all-memories)
     - [Paginating through all messages](#paginating-through-all-messages)
+  - [Ordering results](#ordering-results)
   - [Troubleshooting](#troubleshooting)
     - [`AgentMemoryConfigError` on startup](#agentmemoryconfigerror-on-startup)
     - [`list_memories()` or `list_messages()` returns fewer results than expected](#list_memories-or-list_messages-returns-fewer-results-than-expected)
@@ -289,7 +290,7 @@ for m in memories:
 | `filters`    | `list[FilterDefinition]` \| `None` | `None`  | Substring filters on `"content"` or `"metadata"`. |
 | `limit`      | `int`                              | `50`    | Maximum number of memories to return.             |
 | `offset`     | `int`                              | `0`     | Number of memories to skip (pagination).          |
-| `order_by`   | `str` \| `None`                    | `None`  | OData `$orderby` expression (e.g. `"createTimestamp desc"`). When omitted, ordering is unspecified. |
+| `order_by`   | `str` \| `None`                    | `None`  | Sort order expression (e.g. `"createTimestamp desc"`). When omitted, ordering is unspecified. |
 
 **Returns:** `list[Memory]`
 
@@ -478,7 +479,13 @@ user_messages = client.list_messages(
 | `filters`       | `list[FilterDefinition]` \| `None` | `None`  | Substring filters on `"content"` or `"metadata"`. |
 | `limit`         | `int`                              | `50`    | Maximum number of messages to return.             |
 | `offset`        | `int`                              | `0`     | Number of messages to skip (pagination).          |
-| `order_by`      | `str` \| `None`                    | `None`  | OData `$orderby` expression (e.g. `"createTimestamp desc"`). When omitted, ordering is unspecified. |
+| `order_by`      | `str` \| `None`                    | `None`  | Sort order expression (e.g. `"createTimestamp desc"`). When omitted, ordering is unspecified. |
+
+> [!WARNING]
+> `list_messages` does not guarantee result order. When re-hydrating chat
+> history always pass `order_by="createTimestamp asc"` — omitting it may
+> return messages out of sequence, silently producing incorrect conversation
+> context. See [Ordering results](#ordering-results).
 
 **Returns:** `list[Message]`
 
@@ -753,6 +760,36 @@ def iter_all_messages(client, agent_id, invoker_id, message_group, page_size=100
         if len(page) < page_size:
             break
         offset += page_size
+```
+
+---
+
+### Ordering results
+
+By default, `list_memories` and `list_messages` do not guarantee any
+particular result order. Pass `order_by` to get a stable sequence.
+
+**Re-hydrating a conversation**
+
+```python
+messages = client.list_messages(
+    agent_id="my-agent",
+    invoker_id="user-123",
+    message_group="conv-abc",
+    order_by="createTimestamp asc",
+    limit=100,
+)
+chat_history = [{"role": m.role, "content": m.content} for m in messages]
+```
+
+**Most recent memories first**
+
+```python
+memories = client.list_memories(
+    agent_id="my-agent",
+    invoker_id="user-123",
+    order_by="createTimestamp desc",
+)
 ```
 
 ---

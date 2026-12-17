@@ -1158,3 +1158,58 @@ class TestFilterDefinitionValidation:
             client.list_messages(
                 filters=[FilterDefinition(target="metadata", contains="")],
             )
+
+
+# ── order_by support & validation ─────────────────────────────────────────────────
+
+
+class TestListOrderBy:
+    def test_list_memories_forwards_order_by_as_odata_orderby(self):
+        client, mock_http = _make_client()
+        mock_http.request.return_value = _make_response(200, json_data={"value": []})
+
+        client.list_memories(agent_id="a1", order_by="createTimestamp desc")
+
+        params = _parse_call_params(mock_http.request.call_args)
+        assert params["$orderby"] == "createTimestamp desc"
+
+    def test_list_memories_omits_orderby_when_none(self):
+        client, mock_http = _make_client()
+        mock_http.request.return_value = _make_response(200, json_data={"value": []})
+
+        client.list_memories(agent_id="a1")
+
+        params = _parse_call_params(mock_http.request.call_args)
+        assert "$orderby" not in params
+
+    def test_list_memories_raises_for_blank_order_by(self):
+        client, _ = _make_client()
+        with pytest.raises(AgentMemoryValidationError, match="order_by"):
+            client.list_memories(order_by="   ")
+
+    def test_list_messages_forwards_order_by_as_odata_orderby(self):
+        client, mock_http = _make_client()
+        mock_http.request.return_value = _make_response(200, json_data={"value": []})
+
+        client.list_messages(
+            agent_id="a1",
+            message_group="conv-1",
+            order_by="  createTimestamp desc  ",
+        )
+
+        params = _parse_call_params(mock_http.request.call_args)
+        assert params["$orderby"] == "createTimestamp desc"
+
+    def test_list_messages_omits_orderby_when_none(self):
+        client, mock_http = _make_client()
+        mock_http.request.return_value = _make_response(200, json_data={"value": []})
+
+        client.list_messages(agent_id="a1", message_group="conv-1")
+
+        params = _parse_call_params(mock_http.request.call_args)
+        assert "$orderby" not in params
+
+    def test_list_messages_raises_for_blank_order_by(self):
+        client, _ = _make_client()
+        with pytest.raises(AgentMemoryValidationError, match="order_by"):
+            client.list_messages(order_by="")

@@ -311,6 +311,25 @@ class TestLoadConfigFromEnv:
         mock_resolver.assert_called_once()
         _, kwargs = mock_resolver.call_args
         assert kwargs["instance"] == "my-binding"
+        # Non-default instances use the serverless service-name folder.
+        assert kwargs["module"] == "hana-cloud"
+
+    def test_calls_resolver_with_hana_agent_memory_module_for_default_instance(
+        self, monkeypatch
+    ):
+        monkeypatch.delenv("SERVICE_BINDING_ROOT", raising=False)
+        with patch(_RESOLVER, side_effect=_fill_binding) as mock_resolver:
+            _load_config_from_env("default")
+
+        _, kwargs = mock_resolver.call_args
+        assert kwargs["module"] == "hana-agent-memory"
+
+    def test_calls_resolver_with_hana_cloud_module_for_serverless_instance(self):
+        with patch(_RESOLVER, side_effect=_fill_binding) as mock_resolver:
+            _load_config_from_env("my-serverless-svc")
+
+        _, kwargs = mock_resolver.call_args
+        assert kwargs["module"] == "hana-cloud"
 
     def test_honours_service_binding_root_env_var(self, monkeypatch):
         monkeypatch.setenv("SERVICE_BINDING_ROOT", "/custom/path")
@@ -321,11 +340,12 @@ class TestLoadConfigFromEnv:
         assert kwargs["base_volume_mount"] == "/custom/path"
 
     def test_ias_binding_with_custom_instance(self, monkeypatch):
+        # Serverless instances use the hana-cloud service-name folder in the env var prefix.
         monkeypatch.setenv(
-            "CLOUD_SDK_CFG_HANA_AGENT_MEMORY_MY_SVC_APPLICATION_URL",
+            "CLOUD_SDK_CFG_HANA_CLOUD_MY_SVC_APPLICATION_URL",
             "https://serverless-memory.example.com",
         )
-        monkeypatch.delenv("CLOUD_SDK_CFG_HANA_AGENT_MEMORY_MY_SVC_UAA", raising=False)
+        monkeypatch.delenv("CLOUD_SDK_CFG_HANA_CLOUD_MY_SVC_UAA", raising=False)
 
         with patch("os.stat", side_effect=FileNotFoundError("no mount")):
             config = _load_config_from_env("my-svc")

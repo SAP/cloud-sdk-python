@@ -3,19 +3,24 @@
 Loads service binding secrets from a mounted volume with environment fallback,
 then normalises into an ``AgentMemoryConfig``.
 
-Mount path convention::
+Two service plans use **different BTP service-name folders** in the mount path::
 
-    /etc/secrets/appfnd/hana-agent-memory/default/application_url     (provider)
-    /etc/secrets/appfnd/hana-agent-memory/default/uaa
+    XSUAA (old plan, instance="default"):
+        /etc/secrets/appfnd/hana-agent-memory/default/application_url
+        /etc/secrets/appfnd/hana-agent-memory/default/uaa
+
+    Serverless / IAS (new plan, instance=<name>):
+        /etc/secrets/appfnd/hana-cloud/<name>/application_url
 
 ``application_url`` is the Agent Memory service base URL (plain string).
 ``uaa`` is a JSON string with OAuth2 credentials containing at minimum:
-``clientid``, ``clientsecret``, and ``url`` (UAA base URL).
+``clientid``, ``clientsecret``, and ``url`` (UAA base URL). Absent in IAS mode.
 
-Env fallback convention::
+Env fallback conventions::
 
-    CLOUD_SDK_CFG_HANA_AGENT_MEMORY_DEFAULT_APPLICATION_URL
-    CLOUD_SDK_CFG_HANA_AGENT_MEMORY_DEFAULT_UAA
+    XSUAA:      CLOUD_SDK_CFG_HANA_AGENT_MEMORY_DEFAULT_APPLICATION_URL
+                CLOUD_SDK_CFG_HANA_AGENT_MEMORY_DEFAULT_UAA
+    Serverless: CLOUD_SDK_CFG_HANA_CLOUD_{INSTANCE_UPPER}_APPLICATION_URL
 """
 
 import json
@@ -24,7 +29,18 @@ from typing import Literal, Optional, TYPE_CHECKING
 
 from sap_cloud_sdk.agent_memory.exceptions import AgentMemoryConfigError
 
-_SERVICE_NAME = "hana-agent-memory"
+_SERVICE_NAME_XSUAA = "hana-agent-memory"  # old plan: .../hana-agent-memory/default/
+_SERVICE_NAME_SERVERLESS = "hana-cloud"  # new plan: .../hana-cloud/<instance>/
+
+
+def _service_module(instance: str) -> str:
+    """Return the BTP service-name folder for the mount path.
+
+    ``instance="default"`` → XSUAA legacy path (hana-agent-memory/default/).
+    Any other value → Serverless IAS path (hana-cloud/<instance>/).
+    """
+    return _SERVICE_NAME_XSUAA if instance == "default" else _SERVICE_NAME_SERVERLESS
+
 
 if TYPE_CHECKING:
     from sap_cloud_sdk.core.secret_resolver import ConfigFactory
@@ -175,9 +191,15 @@ def _load_config_from_env(instance: str = "default") -> Optional[AgentMemoryConf
     """Load Agent Memory configuration from a mounted volume or environment variables.
 
     Uses the secret resolver with fallback order:
-    1. Mount at ``$SERVICE_BINDING_ROOT/hana-agent-memory/{instance}/``
-       (``SERVICE_BINDING_ROOT`` defaults to ``/etc/secrets/appfnd`` when unset)
-    2. Environment variables ``CLOUD_SDK_CFG_HANA_AGENT_MEMORY_{INSTANCE_UPPER}_*``
+
+    - ``instance="default"`` (XSUAA):
+      1. Mount at ``$SERVICE_BINDING_ROOT/hana-agent-memory/default/``
+      2. Env vars ``CLOUD_SDK_CFG_HANA_AGENT_MEMORY_DEFAULT_*``
+    - ``instance=<name>`` (Serverless / IAS):
+      1. Mount at ``$SERVICE_BINDING_ROOT/hana-cloud/<name>/``
+      2. Env vars ``CLOUD_SDK_CFG_HANA_CLOUD_{NAME_UPPER}_*``
+
+    ``SERVICE_BINDING_ROOT`` defaults to ``/etc/secrets/appfnd`` when unset.
 
     Args:
         instance: Binding instance name declared in ``app.yaml``. Defaults to
@@ -200,7 +222,7 @@ def _load_config_from_env(instance: str = "default") -> Optional[AgentMemoryConf
         read_from_mount_and_fallback_to_env_var(
             base_volume_mount=resolve_base_mount(),
             base_var_name="CLOUD_SDK_CFG",
-            module=_SERVICE_NAME,
+            module=_service_module(instance),
             instance=instance,
             target=binding,
         )
@@ -247,7 +269,7 @@ def _make_config_factory(instance: str) -> "ConfigFactory[AgentMemoryConfig]":
             ) from exc
 
     return ConfigFactory(
-        module=_SERVICE_NAME,
+        module=_service_module(instance),
         instance=instance,
         binding_cls=BindingData,
         extract=_extract,

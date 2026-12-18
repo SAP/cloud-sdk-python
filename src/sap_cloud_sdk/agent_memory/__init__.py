@@ -91,7 +91,7 @@ def create_client(
       Memory binding at ``$SERVICE_BINDING_ROOT/hana-agent-memory/default/``
       (or ``CLOUD_SDK_CFG_HANA_AGENT_MEMORY_DEFAULT_*`` env vars).
     - ``instance="my-agent-memory"`` — discovers the IAS-based Serverless Agent
-      Memory binding at ``$SERVICE_BINDING_ROOT/hana-agent-memory/my-agent-memory/``.
+      Memory binding at ``$SERVICE_BINDING_ROOT/hana-cloud/my-agent-memory/``.
       The SDK detects auth mode from the binding contents: ``uaa`` present → XSUAA,
       absent → IAS.
     - Explicit ``config`` — uses the provided configuration directly, ``instance``

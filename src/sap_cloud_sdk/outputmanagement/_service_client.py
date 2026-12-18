@@ -7,6 +7,7 @@ import requests
 import tempfile
 import uuid
 from typing import Any, Dict, Optional
+from urllib.parse import urlparse
 
 from cryptography.hazmat.primitives.serialization import (
     pkcs12,
@@ -181,8 +182,14 @@ class OutputManagementServiceClient:
             )
             return None
 
+        # Fail closed: the client certificate is only ever sent to an https endpoint
+        if not self._is_valid_token_url(token_url):
+            logger.error(
+                "Invalid tokenServiceURL: an https URL with a host is required"
+            )
+            return None
+
         # Track temp files for cleanup
-        temp_files_created = False
         cert_file = None
         key_file = None
 
@@ -242,8 +249,6 @@ class OutputManagementServiceClient:
                         )
                     )
 
-                temp_files_created = True
-
             except Exception as e:
                 logger.error(
                     f"Failed to retrieve/process certificate '{cert_name}': {e}",
@@ -262,20 +267,21 @@ class OutputManagementServiceClient:
                 "timeout": 30,
                 "verify": True,
                 "cert": (cert_file, key_file),
+                # Never follow redirects: the client certificate and request body
+                # must not be sent to a host other than the configured token URL
+                "allow_redirects": False,
             }
 
             response = requests.post(token_url, **request_kwargs)
 
-            # Clean up temp files
-            if temp_files_created:
-                try:
-                    os.unlink(cert_file)
-                    if key_file != cert_file:
-                        os.unlink(key_file)
-                except Exception as e:
-                    logger.warning(f"Failed to cleanup temp files: {e}")
-
             # Handle response
+            if 300 <= response.status_code < 400:
+                logger.error(
+                    f"Token endpoint returned redirect (status {response.status_code}); "
+                    "redirects are not followed"
+                )
+                return None
+
             if response.status_code == 200:
                 token_response = response.json()
                 access_token = token_response.get("access_token")
@@ -295,16 +301,35 @@ class OutputManagementServiceClient:
 
         except Exception as e:
             logger.error(f"Exception fetching OAuth token: {e}", exc_info=True)
-            if temp_files_created:
-                try:
-                    if cert_file:
-                        os.unlink(cert_file)
-                    if key_file and key_file != cert_file:
-                        os.unlink(key_file)
-                except:
-                    pass
+
+        finally:
+            self._cleanup_temp_files(cert_file, key_file)
 
         return None
+
+    @staticmethod
+    def _is_valid_token_url(token_url: Any) -> bool:
+        """Return True only for an https URL that has a host."""
+        if not isinstance(token_url, str):
+            return False
+        try:
+            parsed = urlparse(token_url)
+        except ValueError:
+            return False
+        return parsed.scheme == "https" and bool(parsed.hostname)
+
+    @staticmethod
+    def _cleanup_temp_files(*paths: Optional[str]) -> None:
+        """Delete temp files, ignoring missing ones."""
+        for path in set(paths):
+            if not path:
+                continue
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                logger.warning(f"Failed to cleanup temp file: {e}")
 
     def _get_headers(self) -> Dict[str, str]:
         """Get request headers with authentication."""

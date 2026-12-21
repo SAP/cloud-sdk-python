@@ -49,20 +49,19 @@ from sap_cloud_sdk.core.data_anonymization import (
     PseudonymizeTextRequest,
 )
 
-client = create_client()
+with create_client() as client:
+    # Anonymize – irreversible PII removal
+    result = client.anonymize_text(
+        AnonymizeTextRequest(text="Please contact John Doe at john@example.com")
+    )
+    assert result.result is not None
 
-# Anonymize – irreversible PII removal
-result = client.anonymize_text(
-    AnonymizeTextRequest(text="Please contact John Doe at john@example.com")
-)
-assert result.result is not None
-
-# Pseudonymize – reversible token replacement
-pseudo = client.pseudonymize_text(
-    PseudonymizeTextRequest(text="John Doe lives at 42 Main St")
-)
-assert pseudo.result is not None
-assert len(pseudo.metadata) >= 0
+    # Pseudonymize – reversible token replacement
+    pseudo = client.pseudonymize_text(
+        PseudonymizeTextRequest(text="John Doe lives at 42 Main St")
+    )
+    assert pseudo.result is not None
+    assert len(pseudo.metadata) >= 0
 ```
 
 ### Explicit configuration
@@ -81,7 +80,8 @@ config = DataAnonymizationConfig(
     key="<base64-encoded-client-private-key>",
 )
 
-client = create_client(config=config)
+with create_client(config=config) as client:
+    ...
 ```
 
 ## Authentication
@@ -90,7 +90,7 @@ Authentication uses a **Key Store (mTLS client certificate)** exclusively. Two s
 
 ### Inline Key Store
 
-Set `cert` and `key` to base64-encoded PEM values. The transport decodes them and writes temporary files that are attached to every outgoing HTTP request.
+Set `cert` and `key` to base64-encoded PEM values. The transport decodes them and loads the certificate and private key into an in-memory `ssl.SSLContext` used for outgoing HTTPS requests.
 
 ```python
 from sap_cloud_sdk.core.data_anonymization import DataAnonymizationConfig
@@ -324,7 +324,7 @@ Anonymization failures should generally **not** block business logic. Handle the
 
 ## Context Manager
 
-`DataAnonymizationClient` supports the context-manager protocol, which ensures transport resources (temp cert files, HTTP sessions) are released when the block exits:
+`DataAnonymizationClient` supports the context-manager protocol, which ensures transport resources (such as the underlying HTTP session) are released when the block exits:
 
 ```python
 from sap_cloud_sdk.core.data_anonymization import create_client, AnonymizeTextRequest
@@ -332,7 +332,7 @@ from sap_cloud_sdk.core.data_anonymization import create_client, AnonymizeTextRe
 with create_client() as client:
     result = client.anonymize_text(AnonymizeTextRequest(text="John Doe"))
     assert result.result is not None
-# session and any temp certificate files are cleaned up here
+# underlying HTTP session is closed here
 ```
 
 ## Environment Configuration

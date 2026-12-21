@@ -2,13 +2,32 @@
 
 import base64
 from collections.abc import Mapping
-from pathlib import Path
+from datetime import datetime, timedelta, timezone
+import gc
 import importlib
+from pathlib import Path
+import ssl
+import tempfile
 import types
 from unittest.mock import MagicMock
 
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.serialization import (
+    BestAvailableEncryption,
+    Encoding,
+    NoEncryption,
+    PrivateFormat,
+)
+from cryptography.x509.oid import NameOID
+import pytest
+
 import sap_cloud_sdk.core.data_anonymization._http_transport as http_transport_module
-from sap_cloud_sdk.core.data_anonymization._http_transport import HttpTransport
+from sap_cloud_sdk.core.data_anonymization._http_transport import (
+    HttpTransport,
+    _ClientCertAdapter,
+)
 from sap_cloud_sdk.core.data_anonymization._transport import Transport
 from sap_cloud_sdk.core.data_anonymization.config import DataAnonymizationConfig
 from sap_cloud_sdk.core.data_anonymization.exceptions import (
@@ -27,11 +46,70 @@ from sap_cloud_sdk.destination._models import Authentication, Certificate, Desti
 destination_module = importlib.import_module("sap_cloud_sdk.destination")
 
 CLIENT_CERT_PEM = "-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----\n"
-CLIENT_KEY_PEM = (
-    "-----BEGIN RSA PRIVATE KEY-----\nKEY\n-----END RSA PRIVATE KEY-----\n"
-)
+CLIENT_KEY_PEM = "-----BEGIN RSA PRIVATE KEY-----\nKEY\n-----END RSA PRIVATE KEY-----\n"
 CLIENT_CERT_BASE64 = base64.b64encode(CLIENT_CERT_PEM.encode("utf-8")).decode("utf-8")
 CLIENT_KEY_BASE64 = base64.b64encode(CLIENT_KEY_PEM.encode("utf-8")).decode("utf-8")
+
+
+def _generate_self_signed_pem_pair(
+    password: bytes | None = None,
+) -> tuple[str, str]:
+    """Generate a real self-signed RSA certificate and private key in PEM format."""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = issuer = x509.Name(
+        [x509.NameAttribute(NameOID.COMMON_NAME, "data-anon-test.example.com")]
+    )
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(datetime.now(timezone.utc))
+        .not_valid_after(datetime.now(timezone.utc) + timedelta(days=365))
+        .sign(key, hashes.SHA256())
+    )
+    encryption = BestAvailableEncryption(password) if password else NoEncryption()
+    cert_pem = cert.public_bytes(Encoding.PEM).decode("utf-8")
+    key_pem = key.private_bytes(
+        encoding=Encoding.PEM,
+        format=PrivateFormat.PKCS8,
+        encryption_algorithm=encryption,
+    ).decode("utf-8")
+    return cert_pem, key_pem
+
+
+@pytest.fixture(scope="module")
+def valid_pem_pair() -> tuple[str, str]:
+    return _generate_self_signed_pem_pair()
+
+
+@pytest.fixture(scope="module")
+def alternate_pem_pair() -> tuple[str, str]:
+    return _generate_self_signed_pem_pair()
+
+
+@pytest.fixture(scope="module")
+def encrypted_pem_pair() -> tuple[str, str]:
+    return _generate_self_signed_pem_pair(password=b"s3cret")
+
+
+def _track_temp_dirs(monkeypatch) -> list[Path]:
+    """Intercept tempfile.TemporaryDirectory creation and record created paths."""
+    created_dirs: list[Path] = []
+    real_temp_dir = tempfile.TemporaryDirectory
+
+    class TrackingTemporaryDirectory(real_temp_dir):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            created_dirs.append(Path(self.name))
+
+    monkeypatch.setattr(
+        http_transport_module.tempfile,
+        "TemporaryDirectory",
+        TrackingTemporaryDirectory,
+    )
+    return created_dirs
 
 
 def assert_raises(exception_type, match, func, *args, **kwargs):
@@ -71,15 +149,16 @@ def make_transport(
 ) -> tuple[HttpTransport, MagicMock]:
     session = MagicMock()
     session.post.return_value = response
+    ssl_context = ssl.create_default_context()
     monkeypatch.setattr(
         HttpTransport,
-        "_resolve_cert",
-        lambda self: ("client.crt", "client.key"),
+        "_resolve_ssl_context",
+        lambda self: ssl_context,
     )
     monkeypatch.setattr(
         HttpTransport,
         "_build_session",
-        staticmethod(lambda cert: session),
+        staticmethod(lambda ctx: session),
     )
 
     transport = HttpTransport(
@@ -102,10 +181,7 @@ class TestHttpTransport:
     ) -> None:
         response = DummyResponse(json_data={"result": "<person>"})
         transport, session = make_transport(monkeypatch, response)
-        request = AnonymizeTextRequest(
-            text="John Doe",
-            entities=["profile-person"]
-        )
+        request = AnonymizeTextRequest(text="John Doe", entities=["profile-person"])
 
         result = transport.anonymize_text(request)
 
@@ -145,10 +221,7 @@ class TestHttpTransport:
     ) -> None:
         response = DummyResponse(json_data={"job_id": "job-1"})
         transport, session = make_transport(monkeypatch, response)
-        request = AnonymizeFileRequest(
-            file_content=b"hello",
-            file_name="sample.txt"
-        )
+        request = AnonymizeFileRequest(file_content=b"hello", file_name="sample.txt")
 
         result = transport.anonymize_file(request)
 
@@ -214,37 +287,60 @@ class TestHttpTransport:
             response,
         )
 
-    def test_resolve_cert_from_inline_config(self) -> None:
+    def test_resolve_ssl_context_from_inline_config_leaves_no_temp_files(
+        self,
+        monkeypatch,
+        valid_pem_pair: tuple[str, str],
+    ) -> None:
+        cert_pem, key_pem = valid_pem_pair
+        created_dirs = _track_temp_dirs(monkeypatch)
+
         transport = object.__new__(HttpTransport)
         transport._config = DataAnonymizationConfig(
             service_url="https://service.example.com",
-            cert=CLIENT_CERT_BASE64,
-            key=CLIENT_KEY_BASE64,
+            cert=base64.b64encode(cert_pem.encode("utf-8")).decode("utf-8"),
+            key=base64.b64encode(key_pem.encode("utf-8")).decode("utf-8"),
         )
-        transport._tmp_cert_file = None
-        transport._tmp_key_file = None
 
-        cert_path, key_path = transport._resolve_cert()
+        ctx = transport._resolve_ssl_context()
 
-        assert Path(cert_path).exists()
-        assert Path(key_path).exists()
-        assert Path(cert_path).read_text(encoding="utf-8") == CLIENT_CERT_PEM
-        assert Path(key_path).read_text(encoding="utf-8") == CLIENT_KEY_PEM
+        assert isinstance(ctx, ssl.SSLContext)
+        assert len(created_dirs) == 1
+        assert not created_dirs[0].exists()
 
-        transport._session = MagicMock()
-        transport.close()
-
-        assert not Path(cert_path).exists()
-        assert not Path(key_path).exists()
-
-    def test_resolve_cert_from_destination(
+    def test_resolve_ssl_context_from_file_paths_creates_no_temp_files(
         self,
         monkeypatch,
+        tmp_path: Path,
+        valid_pem_pair: tuple[str, str],
     ) -> None:
-        pem_bundle = (
-            "-----BEGIN RSA PRIVATE KEY-----\nKEY\n-----END RSA PRIVATE KEY-----\n"
-            "-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----\n"
+        cert_pem, key_pem = valid_pem_pair
+        cert_path = tmp_path / "client.crt"
+        key_path = tmp_path / "client.key"
+        cert_path.write_text(cert_pem, encoding="utf-8")
+        key_path.write_text(key_pem, encoding="utf-8")
+        created_dirs = _track_temp_dirs(monkeypatch)
+
+        transport = HttpTransport(
+            DataAnonymizationConfig(
+                service_url="https://service.example.com",
+                cert_path=str(cert_path),
+                key_path=str(key_path),
+            )
         )
+        transport.close()
+
+        assert created_dirs == []
+        assert cert_path.exists()
+        assert key_path.exists()
+
+    def test_resolve_ssl_context_from_destination_leaves_no_temp_files(
+        self,
+        monkeypatch,
+        valid_pem_pair: tuple[str, str],
+    ) -> None:
+        cert_pem, key_pem = valid_pem_pair
+        pem_bundle = key_pem + cert_pem
         destination = Destination(
             name="anon-destination",
             type="HTTP",
@@ -269,33 +365,30 @@ class TestHttpTransport:
             "create_certificate_client",
             lambda **_: cert_client,
         )
+        created_dirs = _track_temp_dirs(monkeypatch)
 
         transport = object.__new__(HttpTransport)
         transport._config = DataAnonymizationConfig(
             service_url="https://service.example.com",
             destination_name="anon-destination",
         )
-        transport._tmp_cert_file = None
-        transport._tmp_key_file = None
 
-        cert_path = transport._resolve_cert()
-        assert isinstance(cert_path, str)
+        # Calling twice must not orphan any temporary files or directories
+        ctx1 = transport._resolve_ssl_context()
+        ctx2 = transport._resolve_ssl_context()
 
-        assert isinstance(cert_path, str)
-        assert Path(cert_path).exists()
-        assert "BEGIN RSA PRIVATE KEY" in Path(cert_path).read_text(encoding="utf-8")
-        transport._session = MagicMock()
-        transport.close()
-        assert not Path(cert_path).exists()
+        assert isinstance(ctx1, ssl.SSLContext)
+        assert isinstance(ctx2, ssl.SSLContext)
+        assert len(created_dirs) == 2
+        assert all(not path.exists() for path in created_dirs)
 
-    def test_resolve_cert_from_destination_with_base64_bundle(
+    def test_resolve_ssl_context_from_destination_with_base64_bundle(
         self,
         monkeypatch,
+        valid_pem_pair: tuple[str, str],
     ) -> None:
-        pem_bundle = (
-            "-----BEGIN RSA PRIVATE KEY-----\nKEY\n-----END RSA PRIVATE KEY-----\n"
-            "-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----\n"
-        )
+        cert_pem, key_pem = valid_pem_pair
+        pem_bundle = key_pem + cert_pem
         destination = Destination(
             name="anon-destination",
             type="HTTP",
@@ -314,29 +407,136 @@ class TestHttpTransport:
         cert_client = types.SimpleNamespace(
             get_instance_certificate=lambda name: certificate
         )
-        monkeypatch.setattr(destination_module, "create_client", lambda **_: destination_client)
+        monkeypatch.setattr(
+            destination_module, "create_client", lambda **_: destination_client
+        )
         monkeypatch.setattr(
             destination_module,
             "create_certificate_client",
             lambda **_: cert_client,
         )
+        created_dirs = _track_temp_dirs(monkeypatch)
 
         transport = object.__new__(HttpTransport)
         transport._config = DataAnonymizationConfig(
             service_url="https://service.example.com",
             destination_name="anon-destination",
         )
-        transport._tmp_cert_file = None
-        transport._tmp_key_file = None
 
-        cert_path = transport._resolve_cert()
-        assert isinstance(cert_path, str)
+        ctx = transport._resolve_ssl_context()
 
-        assert isinstance(cert_path, str)
-        assert Path(cert_path).exists()
-        assert "BEGIN CERTIFICATE" in Path(cert_path).read_text(encoding="utf-8")
-        transport._session = MagicMock()
-        transport.close()
+        assert isinstance(ctx, ssl.SSLContext)
+        assert len(created_dirs) == 1
+        assert not created_dirs[0].exists()
+
+    def test_resolve_ssl_context_rejects_mismatched_key_and_cleans_up(
+        self,
+        monkeypatch,
+        valid_pem_pair: tuple[str, str],
+        alternate_pem_pair: tuple[str, str],
+    ) -> None:
+        cert_pem, _ = valid_pem_pair
+        _, other_key_pem = alternate_pem_pair
+        created_dirs = _track_temp_dirs(monkeypatch)
+
+        transport = object.__new__(HttpTransport)
+        transport._config = DataAnonymizationConfig(
+            service_url="https://service.example.com",
+            cert=cert_pem,
+            key=other_key_pem,
+        )
+
+        assert_raises(
+            AuthenticationError,
+            "do not match",
+            transport._resolve_ssl_context,
+        )
+        assert len(created_dirs) == 1
+        assert not created_dirs[0].exists()
+
+    def test_resolve_ssl_context_rejects_corrupt_pem_and_cleans_up(
+        self,
+        monkeypatch,
+    ) -> None:
+        created_dirs = _track_temp_dirs(monkeypatch)
+
+        transport = object.__new__(HttpTransport)
+        transport._config = DataAnonymizationConfig(
+            service_url="https://service.example.com",
+            cert=CLIENT_CERT_BASE64,
+            key=CLIENT_KEY_BASE64,
+        )
+
+        assert_raises(
+            AuthenticationError,
+            "Failed to load client certificate/private key",
+            transport._resolve_ssl_context,
+        )
+        assert len(created_dirs) == 1
+        assert not created_dirs[0].exists()
+
+    def test_resolve_ssl_context_rejects_encrypted_inline_key(
+        self,
+        monkeypatch,
+        encrypted_pem_pair: tuple[str, str],
+    ) -> None:
+        cert_pem, enc_key_pem = encrypted_pem_pair
+        created_dirs = _track_temp_dirs(monkeypatch)
+
+        transport = object.__new__(HttpTransport)
+        transport._config = DataAnonymizationConfig(
+            service_url="https://service.example.com",
+            cert=cert_pem,
+            key=enc_key_pem,
+        )
+
+        assert_raises(
+            AuthenticationError,
+            "Encrypted client private keys are not supported",
+            transport._resolve_ssl_context,
+        )
+        assert created_dirs == []
+
+    def test_resolve_ssl_context_rejects_encrypted_file_key(
+        self,
+        tmp_path: Path,
+        encrypted_pem_pair: tuple[str, str],
+    ) -> None:
+        cert_pem, enc_key_pem = encrypted_pem_pair
+        cert_path = tmp_path / "client.crt"
+        key_path = tmp_path / "client.key"
+        cert_path.write_text(cert_pem, encoding="utf-8")
+        key_path.write_text(enc_key_pem, encoding="utf-8")
+
+        transport = object.__new__(HttpTransport)
+        transport._config = DataAnonymizationConfig(
+            service_url="https://service.example.com",
+            cert_path=str(cert_path),
+            key_path=str(key_path),
+        )
+
+        assert_raises(
+            AuthenticationError,
+            "Encrypted client private keys are not supported",
+            transport._resolve_ssl_context,
+        )
+
+    def test_resolve_ssl_context_missing_file_raises_authentication_error(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        transport = object.__new__(HttpTransport)
+        transport._config = DataAnonymizationConfig(
+            service_url="https://service.example.com",
+            cert_path=str(tmp_path / "missing.crt"),
+            key_path=str(tmp_path / "missing.key"),
+        )
+
+        assert_raises(
+            AuthenticationError,
+            "Failed to load client certificate/private key",
+            transport._resolve_ssl_context,
+        )
 
     def test_get_destination_keystore_location_requires_property(self) -> None:
         destination = Destination(name="anon", type="HTTP", properties={})
@@ -375,7 +575,7 @@ class TestHttpTransport:
             pem_bundle,
         )
 
-    def test_resolve_cert_without_config_raises(self) -> None:
+    def test_resolve_ssl_context_without_config_raises(self) -> None:
         transport = object.__new__(HttpTransport)
         transport._config = types.SimpleNamespace(  # ty: ignore[invalid-assignment]
             cert=None,
@@ -388,7 +588,7 @@ class TestHttpTransport:
         assert_raises(
             AuthenticationError,
             "No Key Store configured",
-            transport._resolve_cert,
+            transport._resolve_ssl_context,
         )
 
     def test_network_error_is_wrapped(
@@ -401,13 +601,13 @@ class TestHttpTransport:
         session.post.side_effect = response_error
         monkeypatch.setattr(
             HttpTransport,
-            "_resolve_cert",
-            lambda self: ("client.crt", "client.key"),
+            "_resolve_ssl_context",
+            lambda self: ssl.create_default_context(),
         )
         monkeypatch.setattr(
             HttpTransport,
             "_build_session",
-            staticmethod(lambda cert: session),
+            staticmethod(lambda ctx: session),
         )
 
         transport = HttpTransport(
@@ -433,13 +633,13 @@ class TestHttpTransport:
         session.post.side_effect = RuntimeError("boom")
         monkeypatch.setattr(
             HttpTransport,
-            "_resolve_cert",
-            lambda self: ("client.crt", "client.key"),
+            "_resolve_ssl_context",
+            lambda self: ssl.create_default_context(),
         )
         monkeypatch.setattr(
             HttpTransport,
             "_build_session",
-            staticmethod(lambda cert: session),
+            staticmethod(lambda ctx: session),
         )
 
         transport = HttpTransport(
@@ -468,13 +668,13 @@ class TestHttpTransport:
         )
         monkeypatch.setattr(
             HttpTransport,
-            "_resolve_cert",
-            lambda self: ("client.crt", "client.key"),
+            "_resolve_ssl_context",
+            lambda self: ssl.create_default_context(),
         )
         monkeypatch.setattr(
             HttpTransport,
             "_build_session",
-            staticmethod(lambda cert: session),
+            staticmethod(lambda ctx: session),
         )
 
         transport = HttpTransport(
@@ -498,20 +698,20 @@ class TestHttpTransport:
             request,
         )
 
-    def test_resolve_cert_from_inline_config_rejects_invalid_base64(self) -> None:
+    def test_resolve_ssl_context_from_inline_config_rejects_invalid_base64(
+        self,
+    ) -> None:
         transport = object.__new__(HttpTransport)
         transport._config = DataAnonymizationConfig(
             service_url="https://service.example.com",
             cert="not-base64",
             key=CLIENT_KEY_BASE64,
         )
-        transport._tmp_cert_file = None
-        transport._tmp_key_file = None
 
         assert_raises(
             AuthenticationError,
             "Client cert content is not valid base64-encoded PEM",
-            transport._resolve_cert,
+            transport._resolve_ssl_context,
         )
 
     def test_parse_anonymize_text_result_from_string_payload(self, monkeypatch) -> None:
@@ -560,16 +760,16 @@ class TestHttpTransport:
 
         assert HttpTransport._extract_filename(response) is None
 
-    def test_cert_from_destination_failure_is_wrapped(self, monkeypatch) -> None:
+    def test_ssl_context_from_destination_failure_is_wrapped(self, monkeypatch) -> None:
         monkeypatch.setattr(
             destination_module,
             "create_client",
-            lambda: (_ for _ in ()).throw(RuntimeError("destination boom")),
+            lambda **_: (_ for _ in ()).throw(RuntimeError("destination boom")),
         )
         monkeypatch.setattr(
             destination_module,
             "create_certificate_client",
-            lambda: (_ for _ in ()).throw(RuntimeError("destination boom")),
+            lambda **_: (_ for _ in ()).throw(RuntimeError("destination boom")),
         )
 
         transport = object.__new__(HttpTransport)
@@ -577,18 +777,37 @@ class TestHttpTransport:
             service_url="https://service.example.com",
             destination_name="anon-destination",
         )
-        transport._tmp_cert_file = None
-        transport._tmp_key_file = None
 
         assert_raises(
             AuthenticationError,
             "Failed to fetch Key Store from Destination",
-            transport._cert_from_destination,
+            transport._ssl_context_from_destination,
             "anon-destination",
         )
 
-    def test_build_session_sets_cert_tuple(self) -> None:
-        session = HttpTransport._build_session(("client.crt", "client.key"))
+    def test_build_session_mounts_client_cert_adapter(self) -> None:
+        ctx = ssl.create_default_context()
+        session = HttpTransport._build_session(ctx)
+        try:
+            adapter = session.get_adapter("https://service.example.com")
+            assert isinstance(adapter, _ClientCertAdapter)
+            assert adapter.poolmanager.connection_pool_kw.get("ssl_context") is ctx
+            assert session.cert is None
+        finally:
+            session.close()
 
-        assert session.cert == ("client.crt", "client.key")
-        session.close()
+    def test_close_is_idempotent_and_finalizer_closes_session_on_gc(
+        self,
+        monkeypatch,
+    ) -> None:
+        response = DummyResponse(json_data={"result": "ok"})
+        transport, session = make_transport(monkeypatch, response)
+
+        transport.close()
+        transport.close()
+        session.close.assert_called_once_with()
+
+        transport2, session2 = make_transport(monkeypatch, response)
+        del transport2
+        gc.collect()
+        session2.close.assert_called_once_with()

@@ -86,11 +86,11 @@ with create_client(config=config) as client:
 
 ## Authentication
 
-Authentication uses a **Key Store (mTLS client certificate)** exclusively. Two sources are supported, selected automatically from the fields set in `DataAnonymizationConfig`.
+Authentication uses a **Key Store (mTLS client certificate)** exclusively. Three sources are supported, selected automatically from the fields set in `DataAnonymizationConfig`.
 
 ### Inline Key Store
 
-Set `cert` and `key` to base64-encoded PEM values. The transport decodes them and loads the certificate and private key into an in-memory `ssl.SSLContext` used for outgoing HTTPS requests.
+Set `cert` and `key` to base64-encoded PEM values. The transport decodes them and loads the certificate and private key into an `ssl.SSLContext` used for outgoing HTTPS requests. Python's `ssl` module can only load key material from files, so the PEM is written briefly to a private temporary directory (directory mode `0700`, files mode `0600`) and deleted before `create_client()` returns. No key material stays on disk for the lifetime of the client.
 
 ```python
 from sap_cloud_sdk.core.data_anonymization import DataAnonymizationConfig
@@ -99,6 +99,22 @@ config = DataAnonymizationConfig(
     service_url="https://anonymization.example.com",
     cert="<base64-encoded-client-certificate>",
     key="<base64-encoded-client-private-key>",
+)
+```
+
+Both fields must be provided together — setting one without the other raises a `ValueError`.
+
+### File Key Store
+
+Set `cert_path` and `key_path` to PEM files, for example a mounted secret. The files are checked when the client is created and re-read on every new TLS connection, so a rotated certificate is picked up without creating a new client.
+
+```python
+from sap_cloud_sdk.core.data_anonymization import DataAnonymizationConfig
+
+config = DataAnonymizationConfig(
+    service_url="https://anonymization.example.com",
+    cert_path="/etc/secrets/anonymization/tls.crt",
+    key_path="/etc/secrets/anonymization/tls.key",
 )
 ```
 
@@ -119,7 +135,15 @@ config = DataAnonymizationConfig(
 )
 ```
 
-At least one Key Store source must be configured. Providing neither raises a `ValueError` during config construction.
+At least one Key Store source must be configured. Providing none raises a `ValueError` during config construction.
+
+### Key Store behavior
+
+- The Key Store is validated when the client is created. An invalid, mismatched, or missing certificate or private key fails at `create_client()` with `ClientCreationError` (the cause is an `AuthenticationError`), not on the first call.
+- Encrypted private keys are not supported and are rejected with `AuthenticationError`.
+- Inline and Destination Key Stores are loaded once and kept for the lifetime of the client. To use a new certificate, create a new client.
+- File Key Store paths are re-read on every new TLS connection, so rotated files are picked up automatically.
+- Errors raised while loading the certificate or private key never include certificate or key content, the temporary directory, or the configured file paths. Errors returned by the Destination service while fetching the Key Store are passed through as reported by that service.
 
 ## Operations
 

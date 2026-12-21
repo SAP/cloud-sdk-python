@@ -1,15 +1,26 @@
 """HTTP transport for the SAP Data Anonymization Service.
 
 Authentication uses a Key Store (client certificate / mTLS) only.
-Two key store sources are supported, selected automatically from the config:
+Three key store sources are supported, selected automatically from the config:
 
 1. **Inline Key Store** (``cert`` + ``key``)
     Base64-encoded PEM certificate and private key are loaded into an
-    in-memory ``ssl.SSLContext`` for the underlying HTTP client.
+    ``ssl.SSLContext`` that the underlying HTTP client uses.
 
-2. **BTP Destination Key Store** (``destination_name``)
+2. **File Key Store** (``cert_path`` + ``key_path``)
+    The files are validated at client creation and re-read by the HTTP client
+    on every new TLS connection, so rotated files are picked up.
+
+3. **BTP Destination Key Store** (``destination_name``)
     The certificate and key are fetched at runtime from the BTP Destination
-    service using ``sap_cloud_sdk.destination``.
+    service using ``sap_cloud_sdk.destination`` and loaded into an
+    ``ssl.SSLContext``.
+
+``ssl.SSLContext.load_cert_chain`` only accepts file paths. Inline and
+Destination PEM material is therefore written briefly into a private temporary
+directory (mode 0700, files mode 0600), loaded, and deleted before the
+transport is returned. No key material stays on disk for the lifetime of the
+client.
 
 API endpoints
 -------------
@@ -70,7 +81,7 @@ def _write_restricted_file(path: str, content: str) -> None:
 
 
 class _ClientCertAdapter(HTTPAdapter):
-    """requests HTTPAdapter that injects an in-memory SSLContext for mTLS."""
+    """requests HTTPAdapter that injects a preloaded SSLContext for mTLS."""
 
     def __init__(self, ssl_ctx: ssl.SSLContext, **kwargs: Any) -> None:
         self._ssl_ctx = ssl_ctx
@@ -96,14 +107,16 @@ class _ResponseLike(Protocol):
 
 _FileRequest: TypeAlias = AnonymizeFileRequest | PseudonymizeFileRequest
 
+_ClientCert: TypeAlias = ssl.SSLContext | tuple[str, str]
+
 
 class HttpTransport(Transport):
     """HTTP transport authenticated via Key Store (mTLS client certificate)."""
 
     def __init__(self, config: DataAnonymizationConfig) -> None:
         self._config = config
-        ssl_context = self._resolve_ssl_context()
-        self._session = self._build_session(ssl_context)
+        client_cert = self._resolve_client_cert()
+        self._session = self._build_session(client_cert)
         self._session_finalizer: Optional[weakref.finalize] = weakref.finalize(
             self, self._session.close
         )
@@ -336,15 +349,20 @@ class HttpTransport(Transport):
                 return part.split("=", 1)[1].strip('"')
         return None
 
-    def _resolve_ssl_context(self) -> ssl.SSLContext:
-        """Build an in-memory mTLS SSLContext from the configured Key Store."""
+    def _resolve_client_cert(self) -> _ClientCert:
+        """Resolve the mTLS client certificate from the configured Key Store.
+
+        Returns an ``ssl.SSLContext`` for inline and Destination Key Stores, or
+        the validated ``(cert_path, key_path)`` tuple for the File Key Store.
+        """
         cfg = self._config
 
         if cfg.cert and cfg.key:
             return self._ssl_context_from_inline_values(cfg.cert, cfg.key)
 
         if cfg.cert_path and cfg.key_path:
-            return self._load_ssl_context_from_files(cfg.cert_path, cfg.key_path)
+            self._validate_key_files(cfg.cert_path, cfg.key_path)
+            return (cfg.cert_path, cfg.key_path)
 
         if cfg.destination_name:
             return self._ssl_context_from_destination(cfg.destination_name)
@@ -356,7 +374,7 @@ class HttpTransport(Transport):
     def _ssl_context_from_inline_values(
         self, cert_content: str, key_content: str
     ) -> ssl.SSLContext:
-        """Decode inline PEM values and load them into an in-memory SSLContext."""
+        """Decode inline PEM values and load them into an SSLContext."""
         cert_pem = self._decode_inline_pem_content(
             cert_content,
             field_name="cert",
@@ -372,7 +390,7 @@ class HttpTransport(Transport):
         return self._load_ssl_context_from_pem(cert_pem, key_pem)
 
     def _ssl_context_from_destination(self, name: str) -> ssl.SSLContext:
-        """Resolve a combined PEM bundle via Destination into an in-memory SSLContext."""
+        """Resolve a combined PEM bundle via Destination and load it into an SSLContext."""
         try:
             from sap_cloud_sdk.core.telemetry import Module
             from sap_cloud_sdk.destination import (
@@ -427,11 +445,22 @@ class HttpTransport(Transport):
         if any(marker in pem_content for marker in _ENCRYPTED_KEY_MARKERS):
             raise AuthenticationError("Encrypted client private keys are not supported")
 
+    @staticmethod
+    def _auth_error_from_ssl(error: ssl.SSLError) -> AuthenticationError:
+        """Map an OpenSSL load error to an AuthenticationError without key data."""
+        if getattr(error, "reason", None) == "KEY_VALUES_MISMATCH":
+            return AuthenticationError(
+                "Client certificate and private key do not match"
+            )
+        return AuthenticationError(
+            f"Failed to load client certificate/private key: {error}"
+        )
+
     @classmethod
     def _load_ssl_context_from_pem(
         cls, cert_pem: str, key_pem: Optional[str] = None
     ) -> ssl.SSLContext:
-        """Load PEM cert/key material into an in-memory SSLContext.
+        """Load PEM cert/key material into an SSLContext.
 
         Python's ``ssl.SSLContext.load_cert_chain`` requires filesystem paths,
         so the PEM material is written into a private (mode 0700) temporary
@@ -451,13 +480,7 @@ class HttpTransport(Transport):
                 ctx = ssl.create_default_context()
                 ctx.load_cert_chain(certfile=cert_file, keyfile=key_file)
             except ssl.SSLError as e:
-                if getattr(e, "reason", None) == "KEY_VALUES_MISMATCH":
-                    raise AuthenticationError(
-                        "Client certificate and private key do not match"
-                    ) from e
-                raise AuthenticationError(
-                    f"Failed to load client certificate/private key: {e}"
-                ) from e
+                raise cls._auth_error_from_ssl(e) from e
             except OSError as e:
                 raise AuthenticationError(
                     "Failed to load client certificate/private key from temporary file"
@@ -466,31 +489,25 @@ class HttpTransport(Transport):
             return ctx
 
     @classmethod
-    def _load_ssl_context_from_files(
-        cls, cert_path: str, key_path: str
-    ) -> ssl.SSLContext:
-        """Load client cert/key directly from caller-provided filesystem paths."""
+    def _validate_key_files(cls, cert_path: str, key_path: str) -> None:
+        """Fail fast if caller-provided cert/key files cannot be used for mTLS.
+
+        The files are loaded into a throwaway SSLContext only to validate them.
+        The session keeps using the paths, so urllib3 re-reads them on every new
+        TLS connection and rotated files are picked up.
+        """
         try:
             with open(key_path, encoding="utf-8") as fh:
                 cls._guard_unencrypted_key(fh.read())
-            ctx = ssl.create_default_context()
-            ctx.load_cert_chain(certfile=cert_path, keyfile=key_path)
-        except AuthenticationError:
-            raise
+            ssl.create_default_context().load_cert_chain(
+                certfile=cert_path, keyfile=key_path
+            )
         except ssl.SSLError as e:
-            if getattr(e, "reason", None) == "KEY_VALUES_MISMATCH":
-                raise AuthenticationError(
-                    "Client certificate and private key do not match"
-                ) from e
-            raise AuthenticationError(
-                f"Failed to load client certificate/private key: {e}"
-            ) from e
+            raise cls._auth_error_from_ssl(e) from e
         except (OSError, UnicodeDecodeError) as e:
             raise AuthenticationError(
-                f"Failed to load client certificate/private key: {e}"
+                "Failed to read client certificate/private key file"
             ) from e
-
-        return ctx
 
     @staticmethod
     def _get_destination_keystore_location(destination: Any, name: str) -> str:
@@ -582,8 +599,11 @@ class HttpTransport(Transport):
         return pem_content
 
     @staticmethod
-    def _build_session(ssl_context: ssl.SSLContext) -> requests.Session:
-        """Build a requests.Session with the in-memory mTLS SSLContext mounted."""
+    def _build_session(client_cert: _ClientCert) -> requests.Session:
+        """Build a requests.Session that presents the mTLS client certificate."""
         session = requests.Session()
-        session.mount("https://", _ClientCertAdapter(ssl_context))
+        if isinstance(client_cert, ssl.SSLContext):
+            session.mount("https://", _ClientCertAdapter(client_cert))
+        else:
+            session.cert = client_cert
         return session

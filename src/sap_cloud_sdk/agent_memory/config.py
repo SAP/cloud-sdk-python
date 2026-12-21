@@ -146,14 +146,42 @@ class BindingData:
     """Raw binding secrets read by the secret resolver.
 
     All fields must be plain ``str`` to satisfy the resolver contract.
+
+    Two secret formats are supported:
+
+    *Flat format* (XSUAA / legacy plan):
+        Files ``application_url`` and ``uaa`` live directly in the secret.
+
+    *BTP Service Binding operator format* (Serverless / IAS plan):
+        A single ``credentials`` file contains a JSON blob
+        ``{"url": "<service-url>"}`` — no ``uaa`` needed (IAS mode).
+        :meth:`_normalize` promotes ``credentials["url"]`` → ``application_url``
+        before validation so the rest of the pipeline is format-agnostic.
     """
 
     application_url: str = ""
     # uaa absent → IAS mode: token provided per-request via ContextVar, no OAuth2 needed.
     uaa: Optional[str] = None
+    # credentials present → BTP Service Binding operator format (Serverless plan).
+    credentials: Optional[str] = None
+
+    def _normalize(self) -> None:
+        """Promote ``credentials["url"]`` to ``application_url`` when flat field is absent.
+
+        Idempotent — a no-op once ``application_url`` is already set.
+        """
+        if self.application_url or not self.credentials:
+            return
+        try:
+            creds = json.loads(self.credentials)
+            if url := creds.get("url"):
+                self.application_url = url
+        except json.JSONDecodeError:
+            pass  # let validate() surface the missing application_url
 
     def validate(self) -> None:
         """Raise ``AgentMemoryConfigError`` if any required field is empty."""
+        self._normalize()
         if not self.application_url:
             raise AgentMemoryConfigError(
                 "Agent Memory binding is missing required field: application_url"
@@ -167,6 +195,7 @@ class BindingData:
         only ``base_url`` set. OAuth2 credentials are not required in IAS mode
         because the token is provided per-request via the RuntimeContext.
         """
+        self._normalize()
         if not self.uaa:
             return AgentMemoryConfig(base_url=self.application_url)
 

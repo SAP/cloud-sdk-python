@@ -132,6 +132,59 @@ class TestBindingData:
         binding = BindingData(application_url="https://memory.example.com")
         assert binding.uaa is None
 
+    def test_credentials_defaults_to_none(self):
+        binding = BindingData(application_url="https://memory.example.com")
+        assert binding.credentials is None
+
+    # ── BTP Service Binding operator format (Serverless / IAS) ───────────────
+
+    def test_normalize_promotes_credentials_url_to_application_url(self):
+        binding = BindingData(credentials='{"url": "https://serverless.example.com"}')
+        binding._normalize()
+        assert binding.application_url == "https://serverless.example.com"
+
+    def test_normalize_is_noop_when_application_url_already_set(self):
+        binding = BindingData(
+            application_url="https://existing.example.com",
+            credentials='{"url": "https://other.example.com"}',
+        )
+        binding._normalize()
+        assert binding.application_url == "https://existing.example.com"
+
+    def test_normalize_is_noop_when_credentials_absent(self):
+        binding = BindingData()
+        binding._normalize()
+        assert binding.application_url == ""
+
+    def test_normalize_is_noop_when_credentials_has_no_url_key(self):
+        binding = BindingData(credentials='{"other": "value"}')
+        binding._normalize()
+        assert binding.application_url == ""
+
+    def test_normalize_is_silent_on_invalid_credentials_json(self):
+        binding = BindingData(credentials="not-json")
+        binding._normalize()  # must not raise
+        assert binding.application_url == ""
+
+    def test_validate_passes_with_credentials_blob(self):
+        BindingData(credentials='{"url": "https://serverless.example.com"}').validate()
+
+    def test_validate_raises_when_both_application_url_and_credentials_absent(self):
+        with pytest.raises(AgentMemoryConfigError, match="application_url"):
+            BindingData().validate()
+
+    def test_validate_raises_when_credentials_blob_has_no_url(self):
+        with pytest.raises(AgentMemoryConfigError, match="application_url"):
+            BindingData(credentials='{"other": "value"}').validate()
+
+    def test_extract_config_from_credentials_blob_returns_ias_config(self):
+        config = BindingData(
+            credentials='{"url": "https://serverless.example.com"}'
+        ).extract_config()
+        assert config.base_url == "https://serverless.example.com"
+        assert config.token_url is None
+        assert config.auth_mode == "ias"
+
     def test_validate_passes_when_all_fields_set(self):
         BindingData(
             application_url="https://memory.example.com", uaa=_VALID_UAA

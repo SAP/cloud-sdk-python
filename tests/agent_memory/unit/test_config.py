@@ -1,4 +1,4 @@
-"""Unit tests for AgentMemoryConfig, BindingData, and _load_config_from_env."""
+"""Unit tests for AgentMemoryConfig, _XsuaaBindingData, _ServerlessBindingData, and _load_config_from_env."""
 
 import json
 from unittest.mock import patch
@@ -7,7 +7,8 @@ import pytest
 
 from sap_cloud_sdk.agent_memory.config import (
     AgentMemoryConfig,
-    BindingData,
+    _ServerlessBindingData,
+    _XsuaaBindingData,
     _load_config_from_env,
 )
 from sap_cloud_sdk.agent_memory.exceptions import AgentMemoryConfigError
@@ -21,6 +22,17 @@ _VALID_UAA = json.dumps(
 )
 
 _RESOLVER = "sap_cloud_sdk.core.secret_resolver.read_from_mount_and_fallback_to_env_var"
+
+
+def _fill_xsuaa_binding(**kwargs) -> None:
+    target = kwargs["target"]
+    target.application_url = "https://memory.example.com"
+    target.uaa = _VALID_UAA
+
+
+def _fill_serverless_binding(**kwargs) -> None:
+    target = kwargs["target"]
+    target.credentials = '{"url": "https://serverless.example.com"}'
 
 
 # ── AgentMemoryConfig ─────────────────────────────────────────────────────────
@@ -111,99 +123,47 @@ class TestAgentMemoryConfig:
             AgentMemoryConfig(base_url="http://localhost:3000", auth_mode="xsuaa")  # type: ignore[call-arg]  # ty: ignore[unknown-argument]
 
 
-# ── BindingData ───────────────────────────────────────────────────────────────
+# ── _XsuaaBindingData ─────────────────────────────────────────────────────────
 
 
-class TestBindingData:
+class TestXsuaaBindingData:
     def test_validate_raises_when_application_url_missing(self):
         with pytest.raises(AgentMemoryConfigError, match="application_url"):
-            BindingData(application_url="", uaa=_VALID_UAA).validate()
+            _XsuaaBindingData(application_url="", uaa=_VALID_UAA).validate()
 
     def test_validate_passes_when_uaa_absent(self):
-        # URL-only IAS binding: no uaa required
-        BindingData(application_url="https://memory.example.com", uaa="").validate()
+        _XsuaaBindingData(
+            application_url="https://memory.example.com", uaa=""
+        ).validate()
 
     def test_validate_passes_when_uaa_none(self):
-        # None is the canonical "absent" value for the Optional[str] field
-        BindingData(application_url="https://memory.example.com", uaa=None).validate()
+        _XsuaaBindingData(
+            application_url="https://memory.example.com", uaa=None
+        ).validate()
 
     def test_uaa_defaults_to_none(self):
-        # Resolver leaves uaa=None when only APPLICATION_URL is present (IAS mode)
-        binding = BindingData(application_url="https://memory.example.com")
+        binding = _XsuaaBindingData(application_url="https://memory.example.com")
         assert binding.uaa is None
 
-    def test_credentials_defaults_to_none(self):
-        binding = BindingData(application_url="https://memory.example.com")
-        assert binding.credentials is None
-
-    # ── BTP Service Binding operator format (Serverless / IAS) ───────────────
-
-    def test_normalize_promotes_credentials_url_to_application_url(self):
-        binding = BindingData(credentials='{"url": "https://serverless.example.com"}')
-        binding._normalize()
-        assert binding.application_url == "https://serverless.example.com"
-
-    def test_normalize_is_noop_when_application_url_already_set(self):
-        binding = BindingData(
-            application_url="https://existing.example.com",
-            credentials='{"url": "https://other.example.com"}',
-        )
-        binding._normalize()
-        assert binding.application_url == "https://existing.example.com"
-
-    def test_normalize_is_noop_when_credentials_absent(self):
-        binding = BindingData()
-        binding._normalize()
-        assert binding.application_url == ""
-
-    def test_normalize_is_noop_when_credentials_has_no_url_key(self):
-        binding = BindingData(credentials='{"other": "value"}')
-        binding._normalize()
-        assert binding.application_url == ""
-
-    def test_normalize_is_silent_on_invalid_credentials_json(self):
-        binding = BindingData(credentials="not-json")
-        binding._normalize()  # must not raise
-        assert binding.application_url == ""
-
-    def test_validate_passes_with_credentials_blob(self):
-        BindingData(credentials='{"url": "https://serverless.example.com"}').validate()
-
-    def test_validate_raises_when_both_application_url_and_credentials_absent(self):
-        with pytest.raises(AgentMemoryConfigError, match="application_url"):
-            BindingData().validate()
-
-    def test_validate_raises_when_credentials_blob_has_no_url(self):
-        with pytest.raises(AgentMemoryConfigError, match="application_url"):
-            BindingData(credentials='{"other": "value"}').validate()
-
-    def test_extract_config_from_credentials_blob_returns_ias_config(self):
-        config = BindingData(
-            credentials='{"url": "https://serverless.example.com"}'
-        ).extract_config()
-        assert config.base_url == "https://serverless.example.com"
-        assert config.token_url is None
-        assert config.auth_mode == "ias"
-
     def test_validate_passes_when_all_fields_set(self):
-        BindingData(
+        _XsuaaBindingData(
             application_url="https://memory.example.com", uaa=_VALID_UAA
         ).validate()
 
     def test_extract_config_maps_url(self):
-        config = BindingData(
+        config = _XsuaaBindingData(
             application_url="https://memory.example.com", uaa=_VALID_UAA
         ).extract_config()
         assert config.base_url == "https://memory.example.com"
 
     def test_extract_config_derives_token_url(self):
-        config = BindingData(
+        config = _XsuaaBindingData(
             application_url="https://memory.example.com", uaa=_VALID_UAA
         ).extract_config()
         assert config.token_url == "https://auth.example.com/oauth/token"
 
-    def test_extract_config_sets_xsuaa_auth_mode_when_uaa_present(self):
-        config = BindingData(
+    def test_extract_config_sets_xsuaa_auth_mode(self):
+        config = _XsuaaBindingData(
             application_url="https://memory.example.com", uaa=_VALID_UAA
         ).extract_config()
         assert config.auth_mode == "xsuaa"
@@ -212,32 +172,32 @@ class TestBindingData:
         uaa = json.dumps(
             {"url": "https://auth.example.com/", "clientid": "c", "clientsecret": "s"}
         )
-        config = BindingData(
+        config = _XsuaaBindingData(
             application_url="https://memory.example.com", uaa=uaa
         ).extract_config()
         assert config.token_url == "https://auth.example.com/oauth/token"
 
     def test_extract_config_maps_client_credentials(self):
-        config = BindingData(
+        config = _XsuaaBindingData(
             application_url="https://memory.example.com", uaa=_VALID_UAA
         ).extract_config()
         assert config.client_id == "my-client"
         assert config.client_secret == "my-secret"
 
-    def test_extract_config_raises_on_invalid_json(self):
+    def test_extract_config_raises_on_invalid_uaa_json(self):
         with pytest.raises(AgentMemoryConfigError, match="Failed to parse uaa JSON"):
-            BindingData(
+            _XsuaaBindingData(
                 application_url="https://memory.example.com", uaa="not-json"
             ).extract_config()
 
-    def test_extract_config_raises_on_missing_json_key(self):
+    def test_extract_config_raises_on_missing_uaa_json_key(self):
         uaa = json.dumps(
             {"url": "https://auth.example.com"}
         )  # missing clientid/clientsecret
         with pytest.raises(
             AgentMemoryConfigError, match="Missing required field in uaa JSON"
         ):
-            BindingData(
+            _XsuaaBindingData(
                 application_url="https://memory.example.com", uaa=uaa
             ).extract_config()
 
@@ -250,13 +210,13 @@ class TestBindingData:
                 "identityzone": "my-zone",
             }
         )
-        config = BindingData(
+        config = _XsuaaBindingData(
             application_url="https://memory.example.com", uaa=uaa
         ).extract_config()
         assert config.identityzone == "my-zone"
 
     def test_extract_config_identityzone_is_none_when_absent(self):
-        config = BindingData(
+        config = _XsuaaBindingData(
             application_url="https://memory.example.com", uaa=_VALID_UAA
         ).extract_config()
         assert config.identityzone is None
@@ -275,7 +235,7 @@ class TestBindingData:
                 "zoneid": "1acb547d-6df6-40a6-abb6-e41dd7d079d1",
             }
         )
-        config = BindingData(
+        config = _XsuaaBindingData(
             application_url="https://memory.example.com", uaa=uaa
         ).extract_config()
         assert config.base_url == "https://memory.example.com"
@@ -288,13 +248,12 @@ class TestBindingData:
         with pytest.raises(
             AgentMemoryConfigError, match="Missing required field in uaa JSON"
         ):
-            BindingData(
+            _XsuaaBindingData(
                 application_url="https://memory.example.com", uaa="{}"
             ).extract_config()
 
     def test_extract_config_url_only_when_uaa_absent(self):
-        # URL-only IAS binding: returns base_url-only config, OAuth2 fields None
-        config = BindingData(
+        config = _XsuaaBindingData(
             application_url="https://memory.example.com", uaa=""
         ).extract_config()
         assert config.base_url == "https://memory.example.com"
@@ -303,40 +262,75 @@ class TestBindingData:
         assert config.client_secret is None
 
     def test_extract_config_sets_ias_auth_mode_when_uaa_absent(self):
-        config = BindingData(
-            application_url="https://memory.example.com", uaa=""
-        ).extract_config()
-        assert config.auth_mode == "ias"
-        # None is the canonical absent value after the Optional[str] migration
-        config = BindingData(
+        config = _XsuaaBindingData(
             application_url="https://memory.example.com", uaa=None
         ).extract_config()
-        assert config.base_url == "https://memory.example.com"
-        assert config.token_url is None
-        assert config.client_id is None
-        assert config.client_secret is None
+        assert config.auth_mode == "ias"
 
     def test_extract_config_url_only_when_uaa_uses_default(self):
-        # No uaa argument at all — field defaults to None
-        config = BindingData(
+        config = _XsuaaBindingData(
             application_url="https://memory.example.com"
         ).extract_config()
         assert config.base_url == "https://memory.example.com"
         assert config.token_url is None
 
 
+# ── _ServerlessBindingData ────────────────────────────────────────────────────
+
+
+class TestServerlessBindingData:
+    def test_validate_raises_when_credentials_empty(self):
+        with pytest.raises(AgentMemoryConfigError, match="credentials"):
+            _ServerlessBindingData(credentials="").validate()
+
+    def test_validate_raises_when_credentials_invalid_json(self):
+        with pytest.raises(
+            AgentMemoryConfigError, match="Failed to parse credentials JSON"
+        ):
+            _ServerlessBindingData(credentials="not-json").validate()
+
+    def test_validate_raises_when_credentials_has_no_url(self):
+        with pytest.raises(AgentMemoryConfigError, match="missing required field: url"):
+            _ServerlessBindingData(credentials='{"other": "value"}').validate()
+
+    def test_validate_passes_with_valid_credentials(self):
+        _ServerlessBindingData(
+            credentials='{"url": "https://serverless.example.com"}'
+        ).validate()
+
+    def test_extract_config_returns_base_url(self):
+        config = _ServerlessBindingData(
+            credentials='{"url": "https://serverless.example.com"}'
+        ).extract_config()
+        assert config.base_url == "https://serverless.example.com"
+
+    def test_extract_config_returns_ias_auth_mode(self):
+        config = _ServerlessBindingData(
+            credentials='{"url": "https://serverless.example.com"}'
+        ).extract_config()
+        assert config.token_url is None
+        assert config.auth_mode == "ias"
+
+    def test_extract_config_ignores_extra_credentials_fields(self):
+        creds = json.dumps(
+            {
+                "url": "https://serverless.example.com",
+                "instance_guid": "abc-123",
+                "label": "hana-cloud",
+                "plan": "serverless",
+            }
+        )
+        config = _ServerlessBindingData(credentials=creds).extract_config()
+        assert config.base_url == "https://serverless.example.com"
+        assert config.token_url is None
+
+
 # ── _load_config_from_env ─────────────────────────────────────────────────────
-
-
-def _fill_binding(**kwargs) -> None:
-    target = kwargs["target"]
-    target.application_url = "https://memory.example.com"
-    target.uaa = _VALID_UAA
 
 
 class TestLoadConfigFromEnv:
     def test_success_via_resolver(self):
-        with patch(_RESOLVER, side_effect=_fill_binding):
+        with patch(_RESOLVER, side_effect=_fill_xsuaa_binding):
             config = _load_config_from_env()
 
         assert config is not None
@@ -347,7 +341,7 @@ class TestLoadConfigFromEnv:
 
     def test_calls_resolver_with_correct_arguments(self, monkeypatch):
         monkeypatch.delenv("SERVICE_BINDING_ROOT", raising=False)
-        with patch(_RESOLVER, side_effect=_fill_binding) as mock_resolver:
+        with patch(_RESOLVER, side_effect=_fill_xsuaa_binding) as mock_resolver:
             _load_config_from_env()
 
         mock_resolver.assert_called_once()
@@ -358,7 +352,7 @@ class TestLoadConfigFromEnv:
         assert kwargs["instance"] == "default"
 
     def test_calls_resolver_with_custom_instance(self):
-        with patch(_RESOLVER, side_effect=_fill_binding) as mock_resolver:
+        with patch(_RESOLVER, side_effect=_fill_serverless_binding) as mock_resolver:
             _load_config_from_env("my-binding")
 
         mock_resolver.assert_called_once()
@@ -371,7 +365,7 @@ class TestLoadConfigFromEnv:
         self, monkeypatch
     ):
         monkeypatch.delenv("SERVICE_BINDING_ROOT", raising=False)
-        with patch(_RESOLVER, side_effect=_fill_binding) as mock_resolver:
+        with patch(_RESOLVER, side_effect=_fill_xsuaa_binding) as mock_resolver:
             _load_config_from_env()  # empty instance → XSUAA
 
         _, kwargs = mock_resolver.call_args
@@ -379,7 +373,7 @@ class TestLoadConfigFromEnv:
         assert kwargs["instance"] == "default"
 
     def test_calls_resolver_with_hana_cloud_module_for_serverless_instance(self):
-        with patch(_RESOLVER, side_effect=_fill_binding) as mock_resolver:
+        with patch(_RESOLVER, side_effect=_fill_serverless_binding) as mock_resolver:
             _load_config_from_env("my-serverless-svc")
 
         _, kwargs = mock_resolver.call_args
@@ -387,19 +381,18 @@ class TestLoadConfigFromEnv:
 
     def test_honours_service_binding_root_env_var(self, monkeypatch):
         monkeypatch.setenv("SERVICE_BINDING_ROOT", "/custom/path")
-        with patch(_RESOLVER, side_effect=_fill_binding) as mock_resolver:
+        with patch(_RESOLVER, side_effect=_fill_xsuaa_binding) as mock_resolver:
             _load_config_from_env()
 
         _, kwargs = mock_resolver.call_args
         assert kwargs["base_volume_mount"] == "/custom/path"
 
-    def test_ias_binding_with_custom_instance(self, monkeypatch):
-        # Serverless instances use the hana-cloud service-name folder in the env var prefix.
+    def test_serverless_binding_via_env_var(self, monkeypatch):
+        # Serverless instances expose a JSON credentials env var under the hana-cloud prefix.
         monkeypatch.setenv(
-            "CLOUD_SDK_CFG_HANA_CLOUD_MY_SVC_APPLICATION_URL",
-            "https://serverless-memory.example.com",
+            "CLOUD_SDK_CFG_HANA_CLOUD_MY_SVC_CREDENTIALS",
+            '{"url": "https://serverless-memory.example.com"}',
         )
-        monkeypatch.delenv("CLOUD_SDK_CFG_HANA_CLOUD_MY_SVC_UAA", raising=False)
 
         with patch("os.stat", side_effect=FileNotFoundError("no mount")):
             config = _load_config_from_env("my-svc")
@@ -424,16 +417,18 @@ class TestLoadConfigFromEnv:
         assert config.base_url == "https://memory.example.com"
         assert config.client_id == "my-client"
 
-    def test_returns_none_when_no_binding_found(self):
-        with patch(
-            _RESOLVER, return_value=None
-        ):  # resolver fills nothing → all three fields stay empty
+    def test_returns_none_when_resolver_finds_no_credentials(self):
+        # RuntimeError from the resolver means "no credentials configured anywhere".
+        # _load_config_from_env must return None so the factory falls back to
+        # InMemory — the factory checks `if config is not None` and has no
+        # try/except around _load_config_from_env(), so raising here would crash it.
+        with patch(_RESOLVER, side_effect=RuntimeError("both sources failed")):
             result = _load_config_from_env()
         assert result is None
 
-    def test_credentials_only_binding_resolves_config(self):
-        # Serverless secret: only the ``credentials`` file is present (no application_url,
-        # no uaa). The guard must not fire; _normalize() must promote the URL.
+    def test_serverless_credentials_only_binding(self):
+        # Serverless secret: only the ``credentials`` file is present.
+        # _ServerlessBindingData.validate() checks for it and extract_config() returns IAS mode.
         def fill_credentials(**kwargs):
             kwargs["target"].credentials = '{"url": "https://serverless.example.com"}'
 
@@ -444,16 +439,7 @@ class TestLoadConfigFromEnv:
         assert config.base_url == "https://serverless.example.com"
         assert config.token_url is None  # IAS mode — no UAA
 
-    def test_returns_none_when_resolver_finds_no_credentials(self):
-        # RuntimeError from the resolver means "no credentials configured anywhere".
-        # _load_config_from_env must return None so the factory falls back to
-        # InMemory — the factory checks `if config is not None` and has no
-        # try/except around _load_config_from_env(), so raising here would crash it.
-        with patch(_RESOLVER, side_effect=RuntimeError("both sources failed")):
-            result = _load_config_from_env()
-        assert result is None
-
-    def test_raises_config_error_when_binding_incomplete(self):
+    def test_raises_config_error_when_xsuaa_binding_incomplete(self):
         def partial_fill(**kwargs):
             # application_url missing → validate() raises
             kwargs["target"].uaa = _VALID_UAA

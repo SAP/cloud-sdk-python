@@ -1,26 +1,21 @@
 """Configuration and secret resolution for the Agent Memory service.
 
 Loads service binding secrets from a mounted volume with environment fallback,
-then normalises into an ``AgentMemoryConfig``.
+then parses into an ``AgentMemoryConfig``.
 
-Two service plans use **different BTP service-name folders** in the mount path::
+Two service plans use **different binding classes and mount paths**:
 
-    XSUAA (old plan, instance="" / omitted):
-        /etc/secrets/appfnd/hana-agent-memory/default/application_url
-        /etc/secrets/appfnd/hana-agent-memory/default/uaa
+XSUAA (old plan, ``instance=""`` / omitted):
+    Mount:  ``/etc/secrets/appfnd/hana-agent-memory/default/``
+    Files:  ``application_url``  — service base URL (plain string)
+            ``uaa``              — OAuth2 credentials JSON (optional; absent → IAS mode)
+    Env:    ``CLOUD_SDK_CFG_HANA_AGENT_MEMORY_DEFAULT_APPLICATION_URL``
+            ``CLOUD_SDK_CFG_HANA_AGENT_MEMORY_DEFAULT_UAA``
 
-    Serverless / IAS (new plan, instance=<name>):
-        /etc/secrets/appfnd/hana-cloud/<name>/credentials  (JSON blob {"url": "..."})
-
-``application_url`` is the Agent Memory service base URL (plain string).
-``uaa`` is a JSON string with OAuth2 credentials containing at minimum:
-``clientid``, ``clientsecret``, and ``url`` (UAA base URL). Absent in IAS mode.
-
-Env fallback conventions::
-
-    XSUAA:      CLOUD_SDK_CFG_HANA_AGENT_MEMORY_DEFAULT_APPLICATION_URL
-                CLOUD_SDK_CFG_HANA_AGENT_MEMORY_DEFAULT_UAA
-    Serverless: CLOUD_SDK_CFG_HANA_CLOUD_{INSTANCE_UPPER}_APPLICATION_URL
+Serverless / IAS (new plan, ``instance=<name>``):
+    Mount:  ``/etc/secrets/appfnd/hana-cloud/<name>/``
+    Files:  ``credentials``  — JSON blob ``{"url": "<service-url>"}``
+    Env:    ``CLOUD_SDK_CFG_HANA_CLOUD_{INSTANCE_UPPER}_CREDENTIALS``
 """
 
 import json
@@ -142,67 +137,30 @@ class AgentMemoryConfig:
 
 
 @dataclass
-class BindingData:
-    """Raw binding secrets read by the secret resolver.
+class _XsuaaBindingData:
+    """Raw binding secrets for the XSUAA / legacy service plan.
 
-    All fields must be plain ``str`` to satisfy the resolver contract.
-
-    Two secret formats are supported:
-
-    *Flat format* (XSUAA / legacy plan):
-        Files ``application_url`` and ``uaa`` live directly in the secret.
-
-    *BTP Service Binding operator format* (Serverless / IAS plan):
-        A single ``credentials`` file contains a JSON blob
-        ``{"url": "<service-url>"}`` — no ``uaa`` needed (IAS mode).
-        :meth:`_normalize` promotes ``credentials["url"]`` → ``application_url``
-        before validation so the rest of the pipeline is format-agnostic.
+    Files ``application_url`` and ``uaa`` are read by the secret resolver.
+    ``uaa`` is optional — absent means IAS mode (no OAuth2 needed).
     """
 
     application_url: str = ""
-    # uaa absent → IAS mode: token provided per-request via ContextVar, no OAuth2 needed.
     uaa: Optional[str] = None
-    # credentials present → BTP Service Binding operator format (Serverless plan).
-    credentials: Optional[str] = None
-
-    def _normalize(self) -> None:
-        """Promote ``credentials["url"]`` to ``application_url`` when flat field is absent.
-
-        Idempotent — a no-op once ``application_url`` is already set.
-        """
-        if self.application_url or not self.credentials:
-            return
-        try:
-            creds = json.loads(self.credentials)
-            if url := creds.get("url"):
-                self.application_url = url
-        except json.JSONDecodeError:
-            pass  # let validate() surface the missing application_url
 
     def validate(self) -> None:
-        """Raise ``AgentMemoryConfigError`` if any required field is empty."""
-        self._normalize()
         if not self.application_url:
             raise AgentMemoryConfigError(
                 "Agent Memory binding is missing required field: application_url"
             )
-        # uaa is optional — absence means IAS mode (token provided per-request via ContextVar).
 
     def extract_config(self) -> AgentMemoryConfig:
-        """Parse the UAA JSON string and return an ``AgentMemoryConfig``.
-
-        When ``uaa`` is absent (URL-only IAS binding), returns a config with
-        only ``base_url`` set. OAuth2 credentials are not required in IAS mode
-        because the token is provided per-request via the RuntimeContext.
-        """
-        self._normalize()
         if not self.uaa:
             return AgentMemoryConfig(base_url=self.application_url)
 
         try:
             uaa_data = json.loads(self.uaa, strict=False)
         except json.JSONDecodeError as e:
-            raise AgentMemoryConfigError(f"Failed to parse uaa JSON: {e}")
+            raise AgentMemoryConfigError(f"Failed to parse uaa JSON: {e}") from e
 
         try:
             return AgentMemoryConfig(
@@ -214,6 +172,37 @@ class BindingData:
             )
         except KeyError as e:
             raise AgentMemoryConfigError(f"Missing required field in uaa JSON: {e}")
+
+
+@dataclass
+class _ServerlessBindingData:
+    """Raw binding secrets for the Serverless / IAS service plan.
+
+    The BTP Service Binding operator mounts a single ``credentials`` file
+    containing a JSON blob ``{"url": "<service-url>"}``.
+    """
+
+    credentials: str = ""
+
+    def validate(self) -> None:
+        if not self.credentials:
+            raise AgentMemoryConfigError(
+                "Agent Memory binding is missing required field: credentials"
+            )
+        try:
+            creds = json.loads(self.credentials)
+        except json.JSONDecodeError as e:
+            raise AgentMemoryConfigError(
+                f"Failed to parse credentials JSON: {e}"
+            ) from e
+        if not creds.get("url"):
+            raise AgentMemoryConfigError(
+                "Agent Memory credentials JSON is missing required field: url"
+            )
+
+    def extract_config(self) -> AgentMemoryConfig:
+        creds = json.loads(self.credentials)
+        return AgentMemoryConfig(base_url=creds["url"])
 
 
 def _load_config_from_env(instance: str = "") -> Optional[AgentMemoryConfig]:
@@ -247,7 +236,9 @@ def _load_config_from_env(instance: str = "") -> Optional[AgentMemoryConfig]:
     from sap_cloud_sdk.core.secret_resolver.resolver import resolve_base_mount
 
     _instance = instance or "default"
-    binding = BindingData()
+    binding: _XsuaaBindingData | _ServerlessBindingData = (
+        _XsuaaBindingData() if not instance else _ServerlessBindingData()
+    )
     try:
         read_from_mount_and_fallback_to_env_var(
             base_volume_mount=resolve_base_mount(),
@@ -257,10 +248,6 @@ def _load_config_from_env(instance: str = "") -> Optional[AgentMemoryConfig]:
             target=binding,
         )
     except RuntimeError:
-        return None
-
-    # If no field was filled, no binding is configured anywhere.
-    if not binding.application_url and not binding.uaa and not binding.credentials:
         return None
 
     binding.validate()
@@ -288,7 +275,12 @@ def _make_config_factory(instance: str) -> "ConfigFactory[AgentMemoryConfig]":
     """
     from sap_cloud_sdk.core.secret_resolver import ConfigFactory
 
-    def _extract(binding: BindingData) -> AgentMemoryConfig:
+    _instance = instance or "default"
+    binding_cls = _XsuaaBindingData if not instance else _ServerlessBindingData
+
+    def _extract(
+        binding: _XsuaaBindingData | _ServerlessBindingData,
+    ) -> AgentMemoryConfig:
         try:
             return binding.extract_config()
         except AgentMemoryConfigError:
@@ -298,10 +290,9 @@ def _make_config_factory(instance: str) -> "ConfigFactory[AgentMemoryConfig]":
                 f"Failed to load Agent Memory configuration for instance '{instance}': {exc}"
             ) from exc
 
-    _instance = instance or "default"
     return ConfigFactory(
         module=_service_module(instance),
         instance=_instance,
-        binding_cls=BindingData,
+        binding_cls=binding_cls,
         extract=_extract,
     )

@@ -90,6 +90,29 @@ class TestCreateCheckpointer:
         assert isinstance(create_checkpointer(instance="default"), InMemorySaver)
         assert isinstance(create_checkpointer(instance="my-agent"), InMemorySaver)
 
+    def test_non_empty_instance_logs_warning(self, caplog):
+        """A non-empty instance logs a warning that it has no effect yet."""
+        import logging
+
+        with caplog.at_level(
+            logging.WARNING,
+            logger="sap_cloud_sdk.agent_memory.factory.langgraph_checkpoint",
+        ):
+            create_checkpointer(instance="my-agent")
+        assert "my-agent" in caplog.text
+        assert "no effect" in caplog.text
+
+    def test_empty_instance_does_not_log_warning(self, caplog):
+        """The default empty instance does not log a warning."""
+        import logging
+
+        with caplog.at_level(
+            logging.WARNING,
+            logger="sap_cloud_sdk.agent_memory.factory.langgraph_checkpoint",
+        ):
+            create_checkpointer()
+        assert "no effect" not in caplog.text
+
     def test_no_deprecation_warning_for_instance_param(self):
         """The instance parameter does not trigger a DeprecationWarning."""
         import warnings

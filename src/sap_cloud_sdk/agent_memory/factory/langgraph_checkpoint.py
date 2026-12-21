@@ -43,9 +43,7 @@ def _create_timed_checkpointer(ttl_seconds: int):
     return TimedInMemorySaver(ttl_seconds=ttl_seconds)
 
 
-def create_checkpointer(
-    *, instance: str = "default", ttl_seconds: Optional[int] = None
-):
+def create_checkpointer(*, instance: str = "", ttl_seconds: Optional[int] = None):
     """Create a LangGraph checkpointer for the current environment.
 
     Returns LangGraph's ``InMemorySaver`` (no TTL) or ``TimedInMemorySaver``
@@ -90,6 +88,14 @@ def create_checkpointer(
             "langgraph is required for create_checkpointer(). "
             "Install it with: pip install sap-cloud-sdk[langgraph] or pip install langgraph"
         ) from exc
+
+    if instance:
+        logger.warning(
+            "create_checkpointer(instance=%r): instance is accepted for forward "
+            "compatibility but has no effect in this release — a HANA-backed "
+            "checkpointer is planned for a future release. Returning InMemorySaver.",
+            instance,
+        )
 
     if ttl_seconds is not None:
         warnings.warn(

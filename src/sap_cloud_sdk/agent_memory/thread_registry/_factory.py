@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 
 def create_thread_registry(
     *,
-    instance: str = "default",
+    instance: str = "",
     ttl_seconds: Optional[int] = None,
 ) -> "BaseThreadRegistry":
     """Create a thread registry for the current environment.
@@ -26,9 +26,9 @@ def create_thread_registry(
       in-process only and will not survive restarts.
 
     Args:
-        instance: Binding instance name declared in ``app.yaml``. Defaults to
-            ``"default"``, which matches the XSUAA-backed HANA Agent Memory
-            service. Serverless agents pass the name they declared in ``requires:``.
+        instance: Binding instance name declared in ``app.yaml``. Empty string
+            (default) discovers the XSUAA-backed HANA Agent Memory binding.
+            Serverless agents pass the name they declared in ``requires:``.
         ttl_seconds: Registry-level default inactivity threshold in seconds.
             Threads inactive for longer than this are treated as expired. The window
             slides — it resets on each write. Applied per-thread when the caller does
@@ -39,6 +39,7 @@ def create_thread_registry(
         A :class:`~sap_cloud_sdk.agent_memory.thread_registry.BaseThreadRegistry` instance.
     """
     from sap_cloud_sdk.agent_memory.config import _load_config_from_env
+    from sap_cloud_sdk.agent_memory.exceptions import AgentMemoryConfigError
     from sap_cloud_sdk.agent_memory.thread_registry._in_memory import (
         InMemoryThreadRegistry,
     )
@@ -53,6 +54,12 @@ def create_thread_registry(
         return SAPAgentMemoryThreadRegistry(
             config,
             default_ttl_seconds=ttl_seconds,
+        )
+
+    if instance:
+        raise AgentMemoryConfigError(
+            f"Agent Memory binding not found for instance '{instance}'. "
+            "Check that the service binding is correctly configured in app.yaml."
         )
 
     logger.warning(

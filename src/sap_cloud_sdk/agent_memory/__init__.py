@@ -66,7 +66,20 @@ def _build_agent_memory_http(
     config_factory = (
         (lambda: config) if config is not None else _make_config_factory(instance)
     )
-    cfg = config_factory()
+    try:
+        cfg = config_factory()
+    except RuntimeError as exc:
+        # read_from_mount_and_fallback_to_env_var raises RuntimeError when no binding
+        # is found anywhere (neither mount nor env vars).
+        if instance:
+            raise AgentMemoryConfigError(
+                f"Agent Memory binding not found for instance '{instance}'. "
+                "Check that the service binding is correctly configured in app.yaml."
+            ) from exc
+        raise AgentMemoryConfigError(
+            "Agent Memory binding not found. "
+            "Check mount or CLOUD_SDK_CFG_HANA_AGENT_MEMORY_DEFAULT_* env vars."
+        ) from exc
     is_ias = cfg.auth_mode == "ias"
     auth = (
         IasAuthProvider()
@@ -78,7 +91,7 @@ def _build_agent_memory_http(
 
 def create_client(
     *,
-    instance: str = "default",
+    instance: str = "",
     config: Optional[AgentMemoryConfig] = None,
     access_strategy: AccessStrategy = AccessStrategy.SUBSCRIBER,
     tenant: Optional[str] = None,
@@ -87,20 +100,20 @@ def create_client(
 
     The binding loaded depends on ``instance``, ``access_strategy``, and ``tenant``:
 
-    - ``instance="default"`` (the default) — discovers the XSUAA-backed HANA Agent
+    - ``instance=""`` (the default) — discovers the XSUAA-backed HANA Agent
       Memory binding at ``$SERVICE_BINDING_ROOT/hana-agent-memory/default/``
       (or ``CLOUD_SDK_CFG_HANA_AGENT_MEMORY_DEFAULT_*`` env vars).
     - ``instance="my-agent-memory"`` — discovers the IAS-based Serverless Agent
       Memory binding at ``$SERVICE_BINDING_ROOT/hana-cloud/my-agent-memory/``.
-      The SDK detects auth mode from the binding contents: ``uaa`` present → XSUAA,
-      absent → IAS.
+      Auth mode is auto-detected: ``credentials`` JSON blob present → IAS,
+      ``uaa`` file present → XSUAA.
     - Explicit ``config`` — uses the provided configuration directly, ``instance``
       is ignored.
 
     Args:
-        instance: Binding instance name declared in ``app.yaml``. Defaults to
-            ``"default"``, which matches the XSUAA-backed HANA Agent Memory
-            service. Serverless agents pass the name they declared in ``requires:``.
+        instance: Binding instance name declared in ``app.yaml``. Empty string
+            (default) discovers the XSUAA-backed HANA Agent Memory binding.
+            Serverless agents pass the name they declared in ``requires:``.
         config: Optional explicit configuration. When provided, binding
                 discovery is skipped.
         access_strategy: Tenant access strategy for all operations.

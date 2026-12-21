@@ -372,10 +372,11 @@ class TestLoadConfigFromEnv:
     ):
         monkeypatch.delenv("SERVICE_BINDING_ROOT", raising=False)
         with patch(_RESOLVER, side_effect=_fill_binding) as mock_resolver:
-            _load_config_from_env("default")
+            _load_config_from_env()  # empty instance → XSUAA
 
         _, kwargs = mock_resolver.call_args
         assert kwargs["module"] == "hana-agent-memory"
+        assert kwargs["instance"] == "default"
 
     def test_calls_resolver_with_hana_cloud_module_for_serverless_instance(self):
         with patch(_RESOLVER, side_effect=_fill_binding) as mock_resolver:
@@ -426,9 +427,22 @@ class TestLoadConfigFromEnv:
     def test_returns_none_when_no_binding_found(self):
         with patch(
             _RESOLVER, return_value=None
-        ):  # resolver fills nothing → both fields stay ""
+        ):  # resolver fills nothing → all three fields stay empty
             result = _load_config_from_env()
         assert result is None
+
+    def test_credentials_only_binding_resolves_config(self):
+        # Serverless secret: only the ``credentials`` file is present (no application_url,
+        # no uaa). The guard must not fire; _normalize() must promote the URL.
+        def fill_credentials(**kwargs):
+            kwargs["target"].credentials = '{"url": "https://serverless.example.com"}'
+
+        with patch(_RESOLVER, side_effect=fill_credentials):
+            config = _load_config_from_env(instance="hana-agent-memory")
+
+        assert config is not None
+        assert config.base_url == "https://serverless.example.com"
+        assert config.token_url is None  # IAS mode — no UAA
 
     def test_returns_none_when_resolver_finds_no_credentials(self):
         # RuntimeError from the resolver means "no credentials configured anywhere".

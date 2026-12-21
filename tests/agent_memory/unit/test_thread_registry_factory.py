@@ -62,8 +62,7 @@ class TestCreateThreadRegistryInstanceParam:
     """create_thread_registry() correctly forwards the instance parameter."""
 
     def test_passes_instance_to_config_loader(self):
-        with patch(_NO_CREDENTIALS) as mock_loader:
-            mock_loader.return_value = None
+        with patch(_NO_CREDENTIALS, return_value=_VALID_CONFIG) as mock_loader:
             create_thread_registry(instance="my-svc")
         mock_loader.assert_called_once_with("my-svc")
 
@@ -71,22 +70,31 @@ class TestCreateThreadRegistryInstanceParam:
         with patch(_NO_CREDENTIALS) as mock_loader:
             mock_loader.return_value = None
             create_thread_registry()
-        mock_loader.assert_called_once_with("default")
+        mock_loader.assert_called_once_with("")
 
     def test_ias_binding_with_custom_instance_returns_sap_registry(self):
         ias_config = AgentMemoryConfig(base_url="https://serverless-memory.example.com")
         with patch(_NO_CREDENTIALS, return_value=ias_config):
             result = create_thread_registry(instance="my-svc")
-        from sap_cloud_sdk.agent_memory.thread_registry import SAPAgentMemoryThreadRegistry
+        from sap_cloud_sdk.agent_memory.thread_registry import (
+            SAPAgentMemoryThreadRegistry,
+        )
 
         assert isinstance(result, SAPAgentMemoryThreadRegistry)
 
-    def test_instance_and_ttl_seconds_both_accepted(self):
+    def test_raises_when_explicit_instance_not_found(self):
         with patch(_NO_CREDENTIALS, return_value=None):
-            result = create_thread_registry(instance="my-svc", ttl_seconds=3600)
-        from sap_cloud_sdk.agent_memory.thread_registry import InMemoryThreadRegistry
+            with pytest.raises(AgentMemoryConfigError, match="my-svc"):
+                create_thread_registry(instance="my-svc")
 
-        assert isinstance(result, InMemoryThreadRegistry)
+    def test_instance_and_ttl_seconds_forwarded_to_registry(self):
+        with patch(_NO_CREDENTIALS, return_value=_VALID_CONFIG):
+            result = create_thread_registry(instance="my-svc", ttl_seconds=3600)
+        from sap_cloud_sdk.agent_memory.thread_registry import (
+            SAPAgentMemoryThreadRegistry,
+        )
+
+        assert isinstance(result, SAPAgentMemoryThreadRegistry)
         assert result._default_ttl == 3600
 
     def _with_config(self, fn, config=_VALID_CONFIG):

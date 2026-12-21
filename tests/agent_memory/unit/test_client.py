@@ -172,12 +172,30 @@ class TestCreateClient:
         mock_build.assert_called_once_with("my-svc", ias_config)
 
     def test_default_instance_used_when_omitted(self):
-        """create_client() with no instance uses 'default'."""
+        """create_client() with no instance passes empty string (XSUAA path)."""
         config = AgentMemoryConfig(base_url="https://memory.example.com")
         with patch("sap_cloud_sdk.agent_memory._build_agent_memory_http") as mock_build:
             mock_build.return_value = (Mock(spec=HttpClient), True)
             create_client(config=config)
-        mock_build.assert_called_once_with("default", config)
+        mock_build.assert_called_once_with("", config)
+
+    def test_raises_when_explicit_instance_not_found(self):
+        """create_client(instance='x') raises AgentMemoryConfigError when binding is absent."""
+        with patch(
+            "sap_cloud_sdk.agent_memory._make_config_factory",
+            return_value=Mock(side_effect=RuntimeError("no binding")),
+        ):
+            with pytest.raises(AgentMemoryConfigError, match="my-svc"):
+                create_client(instance="my-svc")
+
+    def test_raises_when_default_instance_not_found(self):
+        """create_client() with no instance raises AgentMemoryConfigError when binding is absent."""
+        with patch(
+            "sap_cloud_sdk.agent_memory._make_config_factory",
+            return_value=Mock(side_effect=RuntimeError("no binding")),
+        ):
+            with pytest.raises(AgentMemoryConfigError, match="CLOUD_SDK_CFG"):
+                create_client()
 
 
 # ── Access strategy and per-tenant transport routing ─────────────────────────

@@ -5,12 +5,12 @@ then normalises into an ``AgentMemoryConfig``.
 
 Two service plans use **different BTP service-name folders** in the mount path::
 
-    XSUAA (old plan, instance="default"):
+    XSUAA (old plan, instance="" / omitted):
         /etc/secrets/appfnd/hana-agent-memory/default/application_url
         /etc/secrets/appfnd/hana-agent-memory/default/uaa
 
     Serverless / IAS (new plan, instance=<name>):
-        /etc/secrets/appfnd/hana-cloud/<name>/application_url
+        /etc/secrets/appfnd/hana-cloud/<name>/credentials  (JSON blob {"url": "..."})
 
 ``application_url`` is the Agent Memory service base URL (plain string).
 ``uaa`` is a JSON string with OAuth2 credentials containing at minimum:
@@ -36,10 +36,10 @@ _SERVICE_NAME_SERVERLESS = "hana-cloud"  # new plan: .../hana-cloud/<instance>/
 def _service_module(instance: str) -> str:
     """Return the BTP service-name folder for the mount path.
 
-    ``instance="default"`` → XSUAA legacy path (hana-agent-memory/default/).
-    Any other value → Serverless IAS path (hana-cloud/<instance>/).
+    Empty instance → XSUAA legacy path (hana-agent-memory/default/).
+    Any non-empty value → Serverless IAS path (hana-cloud/<instance>/).
     """
-    return _SERVICE_NAME_XSUAA if instance == "default" else _SERVICE_NAME_SERVERLESS
+    return _SERVICE_NAME_XSUAA if not instance else _SERVICE_NAME_SERVERLESS
 
 
 if TYPE_CHECKING:
@@ -216,12 +216,12 @@ class BindingData:
             raise AgentMemoryConfigError(f"Missing required field in uaa JSON: {e}")
 
 
-def _load_config_from_env(instance: str = "default") -> Optional[AgentMemoryConfig]:
+def _load_config_from_env(instance: str = "") -> Optional[AgentMemoryConfig]:
     """Load Agent Memory configuration from a mounted volume or environment variables.
 
     Uses the secret resolver with fallback order:
 
-    - ``instance="default"`` (XSUAA):
+    - ``instance=""`` (default, XSUAA):
       1. Mount at ``$SERVICE_BINDING_ROOT/hana-agent-memory/default/``
       2. Env vars ``CLOUD_SDK_CFG_HANA_AGENT_MEMORY_DEFAULT_*``
     - ``instance=<name>`` (Serverless / IAS):
@@ -231,9 +231,9 @@ def _load_config_from_env(instance: str = "default") -> Optional[AgentMemoryConf
     ``SERVICE_BINDING_ROOT`` defaults to ``/etc/secrets/appfnd`` when unset.
 
     Args:
-        instance: Binding instance name declared in ``app.yaml``. Defaults to
-            ``"default"``, which matches the XSUAA-backed HANA Agent Memory
-            service. Serverless agents pass the name they declared in ``requires:``.
+        instance: Binding instance name declared in ``app.yaml``. Empty string
+            (default) discovers the XSUAA-backed HANA Agent Memory binding.
+            Serverless agents pass the name they declared in ``requires:``.
 
     Returns:
         A validated ``AgentMemoryConfig``, or ``None`` if no binding is found.
@@ -246,20 +246,21 @@ def _load_config_from_env(instance: str = "default") -> Optional[AgentMemoryConf
     )
     from sap_cloud_sdk.core.secret_resolver.resolver import resolve_base_mount
 
+    _instance = instance or "default"
     binding = BindingData()
     try:
         read_from_mount_and_fallback_to_env_var(
             base_volume_mount=resolve_base_mount(),
             base_var_name="CLOUD_SDK_CFG",
             module=_service_module(instance),
-            instance=instance,
+            instance=_instance,
             target=binding,
         )
     except RuntimeError:
         return None
 
-    # If neither field was filled, no binding is configured anywhere.
-    if not binding.application_url and not binding.uaa:
+    # If no field was filled, no binding is configured anywhere.
+    if not binding.application_url and not binding.uaa and not binding.credentials:
         return None
 
     binding.validate()
@@ -297,9 +298,10 @@ def _make_config_factory(instance: str) -> "ConfigFactory[AgentMemoryConfig]":
                 f"Failed to load Agent Memory configuration for instance '{instance}': {exc}"
             ) from exc
 
+    _instance = instance or "default"
     return ConfigFactory(
         module=_service_module(instance),
-        instance=instance,
+        instance=_instance,
         binding_cls=BindingData,
         extract=_extract,
     )

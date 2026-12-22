@@ -316,15 +316,17 @@ class TestIASContextProvider:
         assert ctx.get(GLOBAL_TENANT_ID) is None
         assert ctx.get(USER_ID) is None
 
-    def test_forged_token_returns_empty_context(self):
-        """Verifier raises on forged token → no claims leak into context."""
+    def test_forged_token_returns_empty_context_and_logs_warning(self, caplog):
+        """Verifier raises on forged token → no claims leak into context, warning is logged."""
         def _reject(auth: str) -> VerifiedIASClaims:
             raise IASTokenError("invalid signature")
         envelope = _make_envelope({"authorization": "Bearer forged"})
-        ctx = IASContextProvider(token_verifier=_reject).extract(envelope)
+        with caplog.at_level(logging.WARNING, logger="sap_cloud_sdk"):
+            ctx = IASContextProvider(token_verifier=_reject).extract(envelope)
         assert ctx.get(APP_TENANT_ID) is None
         assert ctx.get(GLOBAL_TENANT_ID) is None
         assert ctx.get(USER_ID) is None
+        assert any("IAS token verification failed" in r.message for r in caplog.records)
 
     def test_verified_token_populates_all_keys(self):
         claims = _make_claims(app_tid="app-t", user_uuid="u-x", sap_gtid="g-x")

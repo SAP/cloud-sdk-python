@@ -75,7 +75,12 @@ class IASContextProvider(ContextProvider):
         try:
             verified = self._token_verifier(auth)
         except IASTokenError as e:
-            logger.debug("IAS token verification failed, context will be empty: %s", e)
+            logger.warning(
+                "IASContextProvider: IAS token verification failed — context will be empty. "
+                "Check that the caller sends a valid IAS Authorization: Bearer <token> header "
+                "and that the token audience matches this service's client_id. Details: %s",
+                e,
+            )
             return RuntimeContext()
         except Exception as e:
             logger.warning(

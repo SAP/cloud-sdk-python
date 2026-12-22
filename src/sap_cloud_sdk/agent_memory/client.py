@@ -87,7 +87,9 @@ def _require_ias_token() -> None:
     if not get_context().get(IAS_TOKEN):
         raise AgentMemoryValidationError(
             "IAS token not found in RuntimeContext. "
-            "Ensure bootstrap(app) is configured."
+            "Ensure (1) bootstrap(app) is called at startup, and "
+            "(2) the inbound request includes a valid 'Authorization: Bearer <ias_token>' header. "
+            "Without a verified IAS token the memory service cannot scope the request to a tenant."
         )
 
 

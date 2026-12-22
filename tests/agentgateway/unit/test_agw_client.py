@@ -36,14 +36,14 @@ def mock_tool():
     )
 
 
-def _client_token_cache(client: AgentGatewayClient):
-    """Access the client-owned token cache for white-box tests."""
-    return getattr(client, "_token_cache")
+def _client_tenant_cache(client: AgentGatewayClient):
+    """Access the client-owned system/tenant-scoped cache for white-box tests."""
+    return getattr(client, "_tenant_cache")
 
 
-def _client_gateway_url_cache(client: AgentGatewayClient):
-    """Access the client-owned gateway URL cache for white-box tests."""
-    return getattr(client, "_gateway_url_cache")
+def _client_user_cache(client: AgentGatewayClient):
+    """Access the client-owned user-scoped cache for white-box tests."""
+    return getattr(client, "_user_cache")
 
 
 @pytest.fixture(autouse=True)
@@ -79,6 +79,18 @@ class TestCreateClient:
         """create_client should accept None for tenant_subdomain."""
         agw_client = create_client()
         assert isinstance(agw_client, AgentGatewayClient)
+
+    def test_builds_tenant_and_user_caches_with_matching_strategies(self):
+        """The client owns two caches: TENANT for system, TENANT_USER for user."""
+        from sap_cloud_sdk.core.resilience.cache._isolation import IsolationStrategy
+
+        agw_client = create_client(tenant_subdomain="my-tenant")
+        tenant_cache = _client_tenant_cache(agw_client)
+        user_cache = _client_user_cache(agw_client)
+
+        assert tenant_cache is not user_cache
+        assert tenant_cache._config.isolation_strategy is IsolationStrategy.TENANT
+        assert user_cache._config.isolation_strategy is IsolationStrategy.TENANT_USER
 
 
 # ============================================================
@@ -186,8 +198,7 @@ class TestGetSystemAuth:
             return_value=("raw-system-jwt-token", "https://agw.example.com"),
         ) as mock_auth:
             agw_client = create_client(tenant_subdomain="my-tenant")
-            token_cache = _client_token_cache(agw_client)
-            gateway_url_cache = _client_gateway_url_cache(agw_client)
+            token_cache = _client_tenant_cache(agw_client)
 
             result = await agw_client.get_system_auth()
 
@@ -197,7 +208,6 @@ class TestGetSystemAuth:
             mock_auth.assert_called_once_with(
                 "my-tenant",
                 token_cache=token_cache,
-                gateway_url_cache=gateway_url_cache,
             )
 
     @pytest.mark.asyncio
@@ -217,7 +227,7 @@ class TestGetSystemAuth:
             mock_load.return_value = mock_creds
 
             agw_client = create_client()
-            token_cache = _client_token_cache(agw_client)
+            token_cache = _client_tenant_cache(agw_client)
 
             result = await agw_client.get_system_auth()
 
@@ -254,15 +264,13 @@ class TestGetSystemAuth:
         ) as mock_auth:
             get_tenant = lambda: "dynamic-tenant"
             agw_client = create_client(tenant_subdomain=get_tenant)
-            token_cache = _client_token_cache(agw_client)
-            gateway_url_cache = _client_gateway_url_cache(agw_client)
+            token_cache = _client_tenant_cache(agw_client)
 
             await agw_client.get_system_auth()
 
             mock_auth.assert_called_once_with(
                 "dynamic-tenant",
                 token_cache=token_cache,
-                gateway_url_cache=gateway_url_cache,
             )
 
     @pytest.mark.asyncio
@@ -302,8 +310,7 @@ class TestGetUserAuth:
             return_value=("raw-user-jwt-token", "https://agw.example.com"),
         ) as mock_auth:
             agw_client = create_client(tenant_subdomain="my-tenant")
-            token_cache = _client_token_cache(agw_client)
-            gateway_url_cache = _client_gateway_url_cache(agw_client)
+            token_cache = _client_user_cache(agw_client)
 
             result = await agw_client.get_user_auth(user_token="user-jwt")
 
@@ -314,7 +321,6 @@ class TestGetUserAuth:
                 "user-jwt",
                 "my-tenant",
                 token_cache=token_cache,
-                gateway_url_cache=gateway_url_cache,
             )
 
     @pytest.mark.asyncio
@@ -334,7 +340,7 @@ class TestGetUserAuth:
             mock_load.return_value = mock_creds
 
             agw_client = create_client()
-            token_cache = _client_token_cache(agw_client)
+            token_cache = _client_user_cache(agw_client)
 
             result = await agw_client.get_user_auth(
                 user_token="user-jwt"
@@ -372,8 +378,7 @@ class TestGetUserAuth:
         ) as mock_auth:
             agw_client = create_client(tenant_subdomain="my-tenant")
             get_token = lambda: "dynamic-user-jwt"
-            token_cache = _client_token_cache(agw_client)
-            gateway_url_cache = _client_gateway_url_cache(agw_client)
+            token_cache = _client_user_cache(agw_client)
 
             await agw_client.get_user_auth(user_token=get_token)
 
@@ -381,7 +386,6 @@ class TestGetUserAuth:
                 "dynamic-user-jwt",
                 "my-tenant",
                 token_cache=token_cache,
-                gateway_url_cache=gateway_url_cache,
             )
 
     @pytest.mark.asyncio

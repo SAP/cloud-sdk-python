@@ -31,13 +31,14 @@ Agent frameworks (``ChatLiteLLM``, LangGraph, etc.) that call
 
 Credential rotation handling
 ----------------------------
-When a credential (client_secret) is rotated while the pod is running,
-LiteLLM's cached token becomes invalid and the next token refresh attempt
-raises ``litellm.AuthenticationError``. The wrappers intercept this error,
-reload credentials from the mounted secret volume via
-:func:`sap_cloud_sdk.aicore.set_aicore_config`, and retry the call once.
-The caller is unaffected — rotation is transparent. If the retry also
-fails, the ``AuthenticationError`` propagates normally.
+Rotation itself is handled by the token-creator hook that
+:func:`sap_cloud_sdk.aicore.set_aicore_config` installs. These wrappers add a
+retry for the case the hook cannot see: AI Core rejecting a request with a
+cached bearer token. They catch ``litellm.AuthenticationError``, an
+``APIConnectionError`` that carries ``invalid_client``, and an AI Core HTTP 401
+(which the SAP provider wraps in an ``APIConnectionError``). They then reload
+credentials, drop every cached bearer token, and retry the call once. If the
+retry also fails, the error propagates normally. HTTP 403 is not retried.
 
 Usage::
 
@@ -66,7 +67,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator, Iterator
-from typing import Any
+from typing import Any, NoReturn
 
 import litellm
 
@@ -78,6 +79,7 @@ from .filtering import _patch as _filtering_patch
 from .filtering._patch import _parse_output_filter_stream_error
 from .filtering.config import load_strict_from_env
 from .filtering.exceptions import ContentFilteringNotConfiguredError
+from . import _rotation
 
 logger = logging.getLogger(__name__)
 
@@ -90,7 +92,12 @@ def _reload_reactive() -> None:
     from sap_cloud_sdk.aicore import set_aicore_config
 
     logger.info("AI Core credentials reloading after authentication failure")
-    set_aicore_config()
+    # Keep the configured instance name; a bare set_aicore_config() would fall
+    # back to the default instance and drop a custom one.
+    set_aicore_config(instance_name=_rotation.get_configured_instance_name())
+    # AI Core rejected the request: drop cached bearer tokens so the retry
+    # (and every held model) mints a fresh token from the current credential.
+    _rotation.invalidate_cached_tokens()
 
 
 def _maybe_translate_filter_error(exc: BaseException) -> BaseException:
@@ -104,6 +111,24 @@ def _maybe_translate_filter_error(exc: BaseException) -> BaseException:
         return exc
     blocked = _parse_input_filter_error(exc)
     return blocked if blocked is not None else exc
+
+
+def _raise_translated(exc: BaseException) -> NoReturn:
+    """Re-raise ``exc``, turning an input-filter rejection into
+    :class:`ContentFilteredError` (chained to the original)."""
+    translated = _maybe_translate_filter_error(exc)
+    if translated is exc:
+        raise exc
+    raise translated from exc
+
+
+def _is_stale_credential(exc: BaseException) -> bool:
+    """True if ``exc`` is an auth rejection worth one reload + retry."""
+    if isinstance(exc, litellm.AuthenticationError):
+        return True
+    return isinstance(exc, litellm.APIConnectionError) and _rotation._is_auth_rejection(
+        exc
+    )
 
 
 def _output_filtering_active() -> bool:
@@ -188,8 +213,10 @@ def completion(*args: Any, **kwargs: Any) -> Any:
     """Wrapper around :func:`litellm.completion` that normalises filter errors
     and handles credential rotation transparently.
 
-    On ``AuthenticationError`` (e.g. rotated client_secret or mTLS cert),
-    reloads credentials from the mounted secret volume and retries once.
+    On ``AuthenticationError``, or on an ``APIConnectionError`` whose cause
+    chain carries ``invalid_client`` / ``Bad credentials`` (e.g. rotated
+    client_secret or mTLS cert), reloads credentials from the mounted secret
+    volume and retries once.
 
     When output filtering is active and ``stream=True``, wraps the returned
     iterator so that in-stream output-filter rejections surface as
@@ -203,14 +230,18 @@ def completion(*args: Any, **kwargs: Any) -> Any:
     _assert_filtering_ready()
     try:
         result = litellm.completion(*args, **kwargs)
-    except litellm.AuthenticationError:
-        _reload_reactive()
-        result = litellm.completion(*args, **kwargs)
     except Exception as exc:
-        translated = _maybe_translate_filter_error(exc)
-        if translated is exc:
-            raise
-        raise translated from exc
+        # A rotated secret surfaces as AuthenticationError, as invalid_client
+        # nested in an APIConnectionError, or as an AI Core 401. Retry once for
+        # those only. The retry's own errors get the same filter-error
+        # translation, and a second auth rejection is not retried again.
+        if not _is_stale_credential(exc):
+            _raise_translated(exc)
+        _reload_reactive()
+        try:
+            result = litellm.completion(*args, **kwargs)
+        except Exception as retry_exc:
+            _raise_translated(retry_exc)
 
     if is_streaming and _output_filtering_active():
         return _FilteringStreamWrapper(result)
@@ -228,14 +259,16 @@ async def acompletion(*args: Any, **kwargs: Any) -> Any:
     _assert_filtering_ready()
     try:
         result = await litellm.acompletion(*args, **kwargs)
-    except litellm.AuthenticationError:
-        _reload_reactive()
-        result = await litellm.acompletion(*args, **kwargs)
     except Exception as exc:
-        translated = _maybe_translate_filter_error(exc)
-        if translated is exc:
-            raise
-        raise translated from exc
+        # Same rules as completion(): one bounded retry for an auth
+        # rejection, with filter-error translation on both attempts.
+        if not _is_stale_credential(exc):
+            _raise_translated(exc)
+        _reload_reactive()
+        try:
+            result = await litellm.acompletion(*args, **kwargs)
+        except Exception as retry_exc:
+            _raise_translated(retry_exc)
 
     if is_streaming and _output_filtering_active():
         return _AsyncFilteringStreamWrapper(result)

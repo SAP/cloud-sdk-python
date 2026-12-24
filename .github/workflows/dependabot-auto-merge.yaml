@@ -1,7 +1,10 @@
 name: Dependabot Auto-merge
 
 on:
-  pull_request:
+  # pull_request_target runs the workflow from the base branch, so the OIDC token's
+  # ref/workflow_ref claims match the GitHub App's workload federation policy (main).
+  # This job never checks out or executes PR code.
+  pull_request_target:
     types: [opened, synchronize, reopened]
 
 jobs:
@@ -12,6 +15,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      id-token: write
 
     steps:
       - name: Check auto-merge feature flag
@@ -42,10 +46,9 @@ jobs:
             steps.metadata.outputs.update-type == 'version-update:semver-minor' ||
             steps.metadata.outputs.dependency-type == 'direct:production' && steps.metadata.outputs.update-type == 'version-update:semver-patch'
           )
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@v3
         with:
-          app-id: ${{ secrets.CLOUD_SDK_BOT_APP_ID }}
-          private-key: ${{ secrets.CLOUD_SDK_BOT_PRIVATE_KEY }}
+          client-id: ${{ vars.CLOUD_SDK_BOT_CLIENT_ID }}
 
       - name: Approve and enable auto-merge for patch and minor updates
         if: >

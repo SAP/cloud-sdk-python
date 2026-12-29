@@ -1805,14 +1805,22 @@ class _CapturingAdapter(requests.adapters.BaseAdapter):
         super().__init__()
         self.calls: list[tuple[str, str]] = []
 
-    def send(self, request, **kwargs):  # type: ignore[override]
-        self.calls.append((request.method, request.url))
+    def send(
+        self,
+        request: requests.PreparedRequest,
+        stream: bool = False,
+        timeout: Any = None,
+        verify: Any = True,
+        cert: Any = None,
+        proxies: dict[str, str] | None = None,
+    ) -> requests.Response:
+        self.calls.append((str(request.method), str(request.url)))
         resp = requests.Response()
         resp.status_code = 204 if request.method == "DELETE" else 200
         resp.headers["X-CSRF-Token"] = "csrf"
         resp.headers["Content-Type"] = "application/json"
         resp._content = b"{}"
-        resp.url = request.url
+        resp.url = str(request.url)
         resp.request = request
         return resp
 
@@ -2050,8 +2058,16 @@ _STRING_KEY_OPS = [
 
 
 class _CleanAdapter(_CapturingAdapter):
-    def send(self, request, **kwargs):  # type: ignore[override]
-        resp = super().send(request, **kwargs)
+    def send(
+        self,
+        request: requests.PreparedRequest,
+        stream: bool = False,
+        timeout: Any = None,
+        verify: Any = True,
+        cert: Any = None,
+        proxies: dict[str, str] | None = None,
+    ) -> requests.Response:
+        resp = super().send(request, stream, timeout, verify, cert, proxies)
         if request.method == "GET":
             resp._content = _CLEAN_BODY
         return resp

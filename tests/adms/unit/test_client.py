@@ -39,7 +39,9 @@ from sap_cloud_sdk.adms._models import (
     JobOutput,
     JobStatus,
     ScanStatus,
+    UpdateBusinessObjectNodeTypeInput,
     UpdateDocumentInput,
+    UpdateDocumentTypeInput,
     ZipDownloadJobParameters,
 )
 from sap_cloud_sdk.adms.client import (
@@ -1975,3 +1977,142 @@ class TestSharedTokenCacheAcrossClients:
         post_b.assert_not_called()
         await a._http.aclose()
         await b._http.aclose()
+
+
+# ── Other Edm.String key segments (real transports) ────────────────────────────
+
+_ADM_ROOT = "https://adm.example.com/odata/v4/"
+_REL_ID = "a1b2c3d4-e5f6-4789-ab12-fedcba987654"
+_REL_KEY = f"DocumentRelation(DocumentRelationID={_REL_ID},IsActiveEntity=true)"
+_CLEAN_BODY = b'{"Document": {"DocumentState": "CLEAN"}}'
+
+# (label, call(api_root, key) -> awaitable-or-None, method, expected URL prefix)
+_STRING_KEY_OPS = [
+    (
+        "get_document_type",
+        lambda c, k: c.config.get_document_type(k),
+        "GET",
+        _ADM_ROOT + "ConfigurationService/DocumentType(DocumentTypeID='",
+    ),
+    (
+        "update_document_type",
+        lambda c, k: c.config.update_document_type(
+            k, UpdateDocumentTypeInput(document_type_name="n")
+        ),
+        "PATCH",
+        _ADM_ROOT + "ConfigurationService/DocumentType(DocumentTypeID='",
+    ),
+    (
+        "delete_document_type",
+        lambda c, k: c.config.delete_document_type(k),
+        "DELETE",
+        _ADM_ROOT + "ConfigurationService/DocumentType(DocumentTypeID='",
+    ),
+    (
+        "get_business_object_type",
+        lambda c, k: c.config.get_business_object_type(k),
+        "GET",
+        _ADM_ROOT
+        + "ConfigurationService/BusinessObjectNodeType(BusinessObjectNodeTypeUniqueID='",
+    ),
+    (
+        "update_business_object_type",
+        lambda c, k: c.config.update_business_object_type(
+            k, UpdateBusinessObjectNodeTypeInput(business_object_node_type_name="n")
+        ),
+        "PATCH",
+        _ADM_ROOT
+        + "ConfigurationService/BusinessObjectNodeType(BusinessObjectNodeTypeUniqueID='",
+    ),
+    (
+        "delete_business_object_type",
+        lambda c, k: c.config.delete_business_object_type(k),
+        "DELETE",
+        _ADM_ROOT
+        + "ConfigurationService/BusinessObjectNodeType(BusinessObjectNodeTypeUniqueID='",
+    ),
+    (
+        "jobs.get_status",
+        lambda c, k: c.jobs.get_status(k),
+        "GET",
+        _ADM_ROOT + "DocumentService/JobStatus(JobID='",
+    ),
+    (
+        "documents.get_download_url",
+        lambda c, k: c.documents.get_download_url(_REL_ID, doc_content_version_id=k),
+        "GET",
+        _ADM_ROOT
+        + "DocumentService/"
+        + _REL_KEY
+        + "/DownloadDocument(DocContentVersionID='",
+    ),
+]
+
+
+class _CleanAdapter(_CapturingAdapter):
+    def send(self, request, **kwargs):  # type: ignore[override]
+        resp = super().send(request, **kwargs)
+        if request.method == "GET":
+            resp._content = _CLEAN_BODY
+        return resp
+
+
+def _sync_string_key_client() -> tuple[AdmsClient, _CapturingAdapter]:
+    adapter = _CleanAdapter()
+    session = requests.Session()
+    session.mount("https://", adapter)
+    http = AdmsHttp(
+        config=_tenant_config(), token_fetcher=_tenant_fetcher(), session=session
+    )
+    return AdmsClient(http), adapter
+
+
+def _async_string_key_client() -> tuple[AsyncAdmsClient, list[tuple[str, str]]]:
+    calls: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, str(request.url)))
+        if request.method == "DELETE":
+            return httpx.Response(204, headers={"X-CSRF-Token": "csrf"})
+        return httpx.Response(
+            200, content=_CLEAN_BODY, headers={"X-CSRF-Token": "csrf"}
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    http = AsyncAdmsHttp(
+        config=_tenant_config(), token_fetcher=_tenant_fetcher(), client=client
+    )
+    return AsyncAdmsClient(http), calls
+
+
+def _key_calls(calls: list[tuple[str, str]], method: str, prefix: str) -> list[str]:
+    return [url for m, url in calls if m == method and url.startswith(prefix)]
+
+
+_STRING_KEY_PARAMS = [
+    pytest.param(fn, method, prefix, key, encoded, id=f"{label}-{key!r}")
+    for label, fn, method, prefix in _STRING_KEY_OPS
+    for key, encoded in _TENANT_KEY_CASES + [("INVOICE", "INVOICE"), ("1.0", "1.0")]
+]
+
+
+class TestStringEntityKeyEncoding:
+    @pytest.mark.parametrize("fn,method,prefix,key,encoded", _STRING_KEY_PARAMS)
+    def test_sync_url(self, fn, method, prefix, key, encoded):
+        client, adapter = _sync_string_key_client()
+        fn(client, key)
+        assert _key_calls(adapter.calls, method, prefix) == [prefix + encoded + "')"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("fn,method,prefix,key,encoded", _STRING_KEY_PARAMS)
+    async def test_async_url(self, fn, method, prefix, key, encoded):
+        client, calls = _async_string_key_client()
+        await fn(client, key)
+        assert _key_calls(calls, method, prefix) == [prefix + encoded + "')"]
+
+    @pytest.mark.parametrize("label,fn,method,prefix", _STRING_KEY_OPS)
+    def test_empty_key_rejected_before_request(self, label, fn, method, prefix):
+        client, adapter = _sync_string_key_client()
+        with pytest.raises(ValueError):
+            fn(client, "")
+        assert _key_calls(adapter.calls, method, prefix) == []

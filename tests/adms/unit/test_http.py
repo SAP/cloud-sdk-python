@@ -523,9 +523,10 @@ class TestEntityKeyPathBuilders:
         assert out == "DocumentType(DocumentTypeID='INVOICE')"
 
     def test_document_type_key_escapes_single_quote(self):
-        # OData V4 §5.1.1.6.2: single quotes inside string literals must be doubled.
+        # OData V4 §5.1.1.6.2: single quotes are doubled, then percent-encoded
+        # so the value stays inside one path segment.
         out = build_document_type_key_path("O'Brien")
-        assert out == "DocumentType(DocumentTypeID='O''Brien')"
+        assert out == "DocumentType(DocumentTypeID='O%27%27Brien')"
 
     def test_business_object_node_type_key(self):
         out = build_business_object_node_type_key_path("PurchaseOrder")

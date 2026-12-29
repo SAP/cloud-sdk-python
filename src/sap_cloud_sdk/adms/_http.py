@@ -79,6 +79,24 @@ def quote_odata_string_key(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+def quote_odata_string_key_segment(value: str) -> str:
+    """Serialise an ``Edm.String`` key so it stays inside one URL path segment.
+
+    Single quotes are doubled first (OData V4 string literal rule), then the
+    value is percent-encoded with no safe characters, so ``/``, ``?``, ``#``,
+    ``%`` and ``'`` cannot change the request target.  The server decodes the
+    segment back to the doubled-quote literal before parsing the key.
+
+    Raises:
+        ValueError: If *value* is empty or contains control characters.
+    """
+    if not isinstance(value, str) or not value:
+        raise ValueError("OData Edm.String key must be a non-empty string")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+        raise ValueError("OData Edm.String key must not contain control characters")
+    return "'" + _url_quote(value.replace("'", "''"), safe="") + "'"
+
+
 def quote_odata_guid_key(value: str) -> str:
     """Validate and serialise an ``Edm.Guid`` value for an OData V4 key segment.
 
@@ -136,14 +154,17 @@ def build_allowed_domain_key_path(allowed_domain_id: str) -> str:
 
 def build_document_type_key_path(document_type_id: str) -> str:
     """Return ``DocumentType(DocumentTypeID=<string>)`` (Edm.String key)."""
-    return f"DocumentType(DocumentTypeID={quote_odata_string_key(document_type_id)})"
+    return (
+        "DocumentType(DocumentTypeID="
+        f"{quote_odata_string_key_segment(document_type_id)})"
+    )
 
 
 def build_business_object_node_type_key_path(unique_id: str) -> str:
     """Return ``BusinessObjectNodeType(BusinessObjectNodeTypeUniqueID=<string>)``."""
     return (
         f"BusinessObjectNodeType("
-        f"BusinessObjectNodeTypeUniqueID={quote_odata_string_key(unique_id)})"
+        f"BusinessObjectNodeTypeUniqueID={quote_odata_string_key_segment(unique_id)})"
     )
 
 
@@ -157,25 +178,7 @@ def build_doctype_botype_map_key_path(map_id: str) -> str:
 
 def build_job_status_key_path(job_id: str) -> str:
     """Return ``JobStatus(JobID=<string>)`` (Edm.String key)."""
-    return f"JobStatus(JobID={quote_odata_string_key(job_id)})"
-
-
-def quote_odata_string_key_segment(value: str) -> str:
-    """Serialise an ``Edm.String`` key so it stays inside one URL path segment.
-
-    Single quotes are doubled first (OData V4 string literal rule), then the
-    value is percent-encoded with no safe characters, so ``/``, ``?``, ``#``,
-    ``%`` and ``'`` cannot change the request target.  The server decodes the
-    segment back to the doubled-quote literal before parsing the key.
-
-    Raises:
-        ValueError: If *value* is empty or contains control characters.
-    """
-    if not isinstance(value, str) or not value:
-        raise ValueError("OData Edm.String key must be a non-empty string")
-    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
-        raise ValueError("OData Edm.String key must not contain control characters")
-    return "'" + _url_quote(value.replace("'", "''"), safe="") + "'"
+    return f"JobStatus(JobID={quote_odata_string_key_segment(job_id)})"
 
 
 def build_application_tenant_key_path(application_tenant_id: str) -> str:

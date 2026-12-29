@@ -6,7 +6,7 @@ from sap_cloud_sdk.adms._http import (
     AdmsHttp,
     AsyncAdmsHttp,
     build_relation_key_path,
-    quote_odata_string_key,
+    quote_odata_string_key_segment,
 )
 from sap_cloud_sdk.adms._models import (
     Document,
@@ -155,7 +155,7 @@ class _DocumentApi:
 
         fn_key = (
             f"{rel_key}/DownloadDocument("
-            f"DocContentVersionID={quote_odata_string_key(doc_content_version_id)})"
+            f"DocContentVersionID={quote_odata_string_key_segment(doc_content_version_id)})"
         )
         resp = self._http.get(fn_key, service_base=_SERVICE_PATH)
         return resp.json().get("value", "")
@@ -341,7 +341,7 @@ class _AsyncDocumentApi:
 
         fn_key = (
             f"{rel_key}/DownloadDocument("
-            f"DocContentVersionID={quote_odata_string_key(doc_content_version_id)})"
+            f"DocContentVersionID={quote_odata_string_key_segment(doc_content_version_id)})"
         )
         resp = await self._http.get(fn_key, service_base=_SERVICE_PATH)
         return resp.json().get("value", "")

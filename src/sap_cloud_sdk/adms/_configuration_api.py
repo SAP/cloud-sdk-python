@@ -7,6 +7,7 @@ from sap_cloud_sdk.adms._http import (
     AdmsHttp,
     AsyncAdmsHttp,
     build_allowed_domain_key_path,
+    build_application_tenant_key_path,
     build_business_object_node_type_key_path,
     build_doctype_botype_map_key_path,
     build_document_type_key_path,
@@ -346,7 +347,7 @@ class _ConfigurationApi:
     def get_application_tenant(self, application_tenant_id: str) -> ApplicationTenant:
         """Fetch a single ApplicationTenant by its ID."""
         resp = self._http.get(
-            f"ApplicationTenant(ApplicationTenantID='{application_tenant_id}')",
+            build_application_tenant_key_path(application_tenant_id),
             service_base=_CONFIG_SERVICE_PATH,
         )
         return ApplicationTenant.from_dict(resp.json())
@@ -355,7 +356,7 @@ class _ConfigurationApi:
     def delete_application_tenant(self, application_tenant_id: str) -> None:
         """Delete an application tenant configuration."""
         self._http.delete(
-            f"ApplicationTenant(ApplicationTenantID='{application_tenant_id}')",
+            build_application_tenant_key_path(application_tenant_id),
             service_base=_CONFIG_SERVICE_PATH,
         )
 
@@ -682,7 +683,7 @@ class _AsyncConfigurationApi:
     ) -> ApplicationTenant:
         """Async variant of :meth:`_ConfigurationApi.get_application_tenant` — same semantics."""
         resp = await self._http.get(
-            f"ApplicationTenant(ApplicationTenantID='{application_tenant_id}')",
+            build_application_tenant_key_path(application_tenant_id),
             service_base=_CONFIG_SERVICE_PATH,
         )
         return ApplicationTenant.from_dict(resp.json())
@@ -691,6 +692,6 @@ class _AsyncConfigurationApi:
     async def delete_application_tenant(self, application_tenant_id: str) -> None:
         """Async variant of :meth:`_ConfigurationApi.delete_application_tenant` — same semantics."""
         await self._http.delete(
-            f"ApplicationTenant(ApplicationTenantID='{application_tenant_id}')",
+            build_application_tenant_key_path(application_tenant_id),
             service_base=_CONFIG_SERVICE_PATH,
         )

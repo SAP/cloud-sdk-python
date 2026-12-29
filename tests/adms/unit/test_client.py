@@ -6,10 +6,13 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
+import requests
+import requests.adapters
 import pytest
 
 from sap_cloud_sdk.adms import create_client
 from sap_cloud_sdk.adms._ias_fetcher import IasTokenFetcher
+from sap_cloud_sdk.adms._token_cache import InMemoryTokenCache
 from sap_cloud_sdk.adms._http import AdmsHttp, AsyncAdmsHttp
 from sap_cloud_sdk.adms._query_options import (
     ConfigQueryOptions,
@@ -36,7 +39,9 @@ from sap_cloud_sdk.adms._models import (
     JobOutput,
     JobStatus,
     ScanStatus,
+    UpdateBusinessObjectNodeTypeInput,
     UpdateDocumentInput,
+    UpdateDocumentTypeInput,
     ZipDownloadJobParameters,
 )
 from sap_cloud_sdk.adms.client import (
@@ -183,7 +188,11 @@ class TestCreateClientFactory:
     def test_runtime_error_from_secret_resolver_becomes_config_error(self):
         """RuntimeError from ConfigFactory (missing secrets) must be wrapped as
         ConfigError so callers only need to handle one exception type."""
-        factory = MagicMock(side_effect=RuntimeError("env var not found: CLOUD_SDK_CFG_ADMS_DEFAULT_CLIENTID"))
+        factory = MagicMock(
+            side_effect=RuntimeError(
+                "env var not found: CLOUD_SDK_CFG_ADMS_DEFAULT_CLIENTID"
+            )
+        )
         with patch(
             "sap_cloud_sdk.adms.client._make_config_factory",
             return_value=factory,
@@ -1756,3 +1765,370 @@ class TestJobPollingWorkflow:
 
         assert output.job_status == JobStatus.COMPLETED
         assert http.get.call_count == 3
+
+
+# ── ApplicationTenant key encoding (real transports) ───────────────────────────
+
+_TENANT_SERVICE_ROOT = "https://adm.example.com/odata/v4/ConfigurationService/"
+_TENANT_KEY_PREFIX = _TENANT_SERVICE_ROOT + "ApplicationTenant(ApplicationTenantID='"
+
+_TENANT_KEY_CASES = [
+    ("O'Brien", "O%27%27Brien"),
+    ("a)b", "a%29b"),
+    ("x')/AllowedDomain('y", "x%27%27%29%2FAllowedDomain%28%27%27y"),
+    ("../AllowedDomain", "..%2FAllowedDomain"),
+    ("t?a=b", "t%3Fa%3Db"),
+    ("t#x", "t%23x"),
+    ("t%2F", "t%252F"),
+]
+
+
+def _tenant_config() -> AdmsConfig:
+    return AdmsConfig(
+        service_url="https://adm.example.com",
+        ias_url="https://ias.example.com",
+        client_id="cid",
+        client_secret="csecret",
+    )
+
+
+def _tenant_fetcher() -> MagicMock:
+    fetcher = MagicMock(spec=IasTokenFetcher)
+    fetcher.get_token.return_value = "tok"
+    return fetcher
+
+
+class _CapturingAdapter(requests.adapters.BaseAdapter):
+    """requests adapter that records the final prepared URL of every request."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[tuple[str, str]] = []
+
+    def send(
+        self,
+        request: requests.PreparedRequest,
+        stream: bool = False,
+        timeout: Any = None,
+        verify: Any = True,
+        cert: Any = None,
+        proxies: dict[str, str] | None = None,
+    ) -> requests.Response:
+        self.calls.append((str(request.method), str(request.url)))
+        resp = requests.Response()
+        resp.status_code = 204 if request.method == "DELETE" else 200
+        resp.headers["X-CSRF-Token"] = "csrf"
+        resp.headers["Content-Type"] = "application/json"
+        resp._content = b"{}"
+        resp.url = str(request.url)
+        resp.request = request
+        return resp
+
+    def close(self) -> None:
+        pass
+
+
+def _sync_tenant_api() -> tuple[_ConfigurationApi, _CapturingAdapter]:
+    adapter = _CapturingAdapter()
+    session = requests.Session()
+    session.mount("https://", adapter)
+    http = AdmsHttp(
+        config=_tenant_config(), token_fetcher=_tenant_fetcher(), session=session
+    )
+    return _ConfigurationApi(http), adapter
+
+
+def _async_tenant_api() -> tuple[_AsyncConfigurationApi, list[tuple[str, str]]]:
+    calls: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, str(request.url)))
+        status = 204 if request.method == "DELETE" else 200
+        return httpx.Response(
+            status, json={} if status == 200 else None, headers={"X-CSRF-Token": "csrf"}
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    http = AsyncAdmsHttp(
+        config=_tenant_config(), token_fetcher=_tenant_fetcher(), client=client
+    )
+    return _AsyncConfigurationApi(http), calls
+
+
+def _entity_calls(calls: list[tuple[str, str]], method: str) -> list[str]:
+    return [url for m, url in calls if m == method and "ApplicationTenant" in url]
+
+
+class TestApplicationTenantKeyEncoding:
+    @pytest.mark.parametrize("tenant_id,encoded", _TENANT_KEY_CASES)
+    def test_sync_get_url(self, tenant_id, encoded):
+        api, adapter = _sync_tenant_api()
+        api.get_application_tenant(tenant_id)
+        assert _entity_calls(adapter.calls, "GET") == [
+            _TENANT_KEY_PREFIX + encoded + "')"
+        ]
+
+    @pytest.mark.parametrize("tenant_id,encoded", _TENANT_KEY_CASES)
+    def test_sync_delete_url(self, tenant_id, encoded):
+        api, adapter = _sync_tenant_api()
+        api.delete_application_tenant(tenant_id)
+        assert _entity_calls(adapter.calls, "DELETE") == [
+            _TENANT_KEY_PREFIX + encoded + "')"
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tenant_id,encoded", _TENANT_KEY_CASES)
+    async def test_async_get_url(self, tenant_id, encoded):
+        api, calls = _async_tenant_api()
+        await api.get_application_tenant(tenant_id)
+        assert _entity_calls(calls, "GET") == [_TENANT_KEY_PREFIX + encoded + "')"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tenant_id,encoded", _TENANT_KEY_CASES)
+    async def test_async_delete_url(self, tenant_id, encoded):
+        api, calls = _async_tenant_api()
+        await api.delete_application_tenant(tenant_id)
+        assert _entity_calls(calls, "DELETE") == [_TENANT_KEY_PREFIX + encoded + "')"]
+
+    def test_plain_id_url_unchanged(self):
+        api, adapter = _sync_tenant_api()
+        api.get_application_tenant("tenant-123")
+        assert _entity_calls(adapter.calls, "GET") == [
+            _TENANT_KEY_PREFIX + "tenant-123')"
+        ]
+
+    @pytest.mark.parametrize("bad", ["", "a\x00b", "a\nb"])
+    def test_invalid_id_rejected_before_request(self, bad):
+        api, adapter = _sync_tenant_api()
+        with pytest.raises(ValueError):
+            api.delete_application_tenant(bad)
+        assert adapter.calls == []
+
+    @pytest.mark.asyncio
+    async def test_async_invalid_id_rejected_before_request(self):
+        api, calls = _async_tenant_api()
+        with pytest.raises(ValueError):
+            await api.get_application_tenant("")
+        assert calls == []
+
+
+# ── Shared token cache across clients ──────────────────────────────────────────
+
+
+def _binding(client_id: str) -> AdmsConfig:
+    return AdmsConfig(
+        service_url="https://adm.example.com",
+        ias_url="https://ias.example.com",
+        client_id=client_id,
+        client_secret="csecret",
+    )
+
+
+def _stub_token_endpoint(fetcher: IasTokenFetcher, token: str) -> MagicMock:
+    resp = MagicMock()
+    resp.ok = True
+    resp.json.return_value = {"access_token": token, "expires_in": 3600}
+    post = MagicMock(return_value=resp)
+    fetcher._session.post = post  # type: ignore[method-assign]
+    return post
+
+
+class TestSharedTokenCacheAcrossClients:
+    def test_sync_clients_with_different_bindings(self):
+        shared = InMemoryTokenCache()
+        a = create_client(config=_binding("client-a"), token_cache=shared)
+        b = create_client(config=_binding("client-b"), token_cache=shared)
+        post_a = _stub_token_endpoint(a._http._token_fetcher, "token-a")
+        post_b = _stub_token_endpoint(b._http._token_fetcher, "token-b")
+
+        assert a._http._bearer_token() == "token-a"
+        assert b._http._bearer_token() == "token-b"
+        post_a.assert_called_once()
+        post_b.assert_called_once()
+
+    def test_sync_clients_with_same_binding_share_token(self):
+        shared = InMemoryTokenCache()
+        a = create_client(config=_binding("client-a"), token_cache=shared)
+        b = create_client(config=_binding("client-a"), token_cache=shared)
+        _stub_token_endpoint(a._http._token_fetcher, "token-a")
+        post_b = _stub_token_endpoint(b._http._token_fetcher, "unused")
+
+        assert a._http._bearer_token() == "token-a"
+        assert b._http._bearer_token() == "token-a"
+        post_b.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_async_clients_with_different_bindings(self):
+        shared = InMemoryTokenCache()
+        a = create_async_client(config=_binding("client-a"), token_cache=shared)
+        b = create_async_client(config=_binding("client-b"), token_cache=shared)
+        post_a = _stub_token_endpoint(a._http._token_fetcher, "token-a")
+        post_b = _stub_token_endpoint(b._http._token_fetcher, "token-b")
+
+        assert await a._http._bearer_token() == "token-a"
+        assert await b._http._bearer_token() == "token-b"
+        post_a.assert_called_once()
+        post_b.assert_called_once()
+        await a._http.aclose()
+        await b._http.aclose()
+
+    @pytest.mark.asyncio
+    async def test_async_clients_with_same_binding_share_token(self):
+        shared = InMemoryTokenCache()
+        a = create_async_client(config=_binding("client-a"), token_cache=shared)
+        b = create_async_client(config=_binding("client-a"), token_cache=shared)
+        _stub_token_endpoint(a._http._token_fetcher, "token-a")
+        post_b = _stub_token_endpoint(b._http._token_fetcher, "unused")
+
+        assert await a._http._bearer_token() == "token-a"
+        assert await b._http._bearer_token() == "token-a"
+        post_b.assert_not_called()
+        await a._http.aclose()
+        await b._http.aclose()
+
+
+# ── Other Edm.String key segments (real transports) ────────────────────────────
+
+_ADM_ROOT = "https://adm.example.com/odata/v4/"
+_REL_ID = "a1b2c3d4-e5f6-4789-ab12-fedcba987654"
+_REL_KEY = f"DocumentRelation(DocumentRelationID={_REL_ID},IsActiveEntity=true)"
+_CLEAN_BODY = b'{"Document": {"DocumentState": "CLEAN"}}'
+
+# (label, call(api_root, key) -> awaitable-or-None, method, expected URL prefix)
+_STRING_KEY_OPS = [
+    (
+        "get_document_type",
+        lambda c, k: c.config.get_document_type(k),
+        "GET",
+        _ADM_ROOT + "ConfigurationService/DocumentType(DocumentTypeID='",
+    ),
+    (
+        "update_document_type",
+        lambda c, k: c.config.update_document_type(
+            k, UpdateDocumentTypeInput(document_type_name="n")
+        ),
+        "PATCH",
+        _ADM_ROOT + "ConfigurationService/DocumentType(DocumentTypeID='",
+    ),
+    (
+        "delete_document_type",
+        lambda c, k: c.config.delete_document_type(k),
+        "DELETE",
+        _ADM_ROOT + "ConfigurationService/DocumentType(DocumentTypeID='",
+    ),
+    (
+        "get_business_object_type",
+        lambda c, k: c.config.get_business_object_type(k),
+        "GET",
+        _ADM_ROOT
+        + "ConfigurationService/BusinessObjectNodeType(BusinessObjectNodeTypeUniqueID='",
+    ),
+    (
+        "update_business_object_type",
+        lambda c, k: c.config.update_business_object_type(
+            k, UpdateBusinessObjectNodeTypeInput(business_object_node_type_name="n")
+        ),
+        "PATCH",
+        _ADM_ROOT
+        + "ConfigurationService/BusinessObjectNodeType(BusinessObjectNodeTypeUniqueID='",
+    ),
+    (
+        "delete_business_object_type",
+        lambda c, k: c.config.delete_business_object_type(k),
+        "DELETE",
+        _ADM_ROOT
+        + "ConfigurationService/BusinessObjectNodeType(BusinessObjectNodeTypeUniqueID='",
+    ),
+    (
+        "jobs.get_status",
+        lambda c, k: c.jobs.get_status(k),
+        "GET",
+        _ADM_ROOT + "DocumentService/JobStatus(JobID='",
+    ),
+    (
+        "documents.get_download_url",
+        lambda c, k: c.documents.get_download_url(_REL_ID, doc_content_version_id=k),
+        "GET",
+        _ADM_ROOT
+        + "DocumentService/"
+        + _REL_KEY
+        + "/DownloadDocument(DocContentVersionID='",
+    ),
+]
+
+
+class _CleanAdapter(_CapturingAdapter):
+    def send(
+        self,
+        request: requests.PreparedRequest,
+        stream: bool = False,
+        timeout: Any = None,
+        verify: Any = True,
+        cert: Any = None,
+        proxies: dict[str, str] | None = None,
+    ) -> requests.Response:
+        resp = super().send(request, stream, timeout, verify, cert, proxies)
+        if request.method == "GET":
+            resp._content = _CLEAN_BODY
+        return resp
+
+
+def _sync_string_key_client() -> tuple[AdmsClient, _CapturingAdapter]:
+    adapter = _CleanAdapter()
+    session = requests.Session()
+    session.mount("https://", adapter)
+    http = AdmsHttp(
+        config=_tenant_config(), token_fetcher=_tenant_fetcher(), session=session
+    )
+    return AdmsClient(http), adapter
+
+
+def _async_string_key_client() -> tuple[AsyncAdmsClient, list[tuple[str, str]]]:
+    calls: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, str(request.url)))
+        if request.method == "DELETE":
+            return httpx.Response(204, headers={"X-CSRF-Token": "csrf"})
+        return httpx.Response(
+            200, content=_CLEAN_BODY, headers={"X-CSRF-Token": "csrf"}
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    http = AsyncAdmsHttp(
+        config=_tenant_config(), token_fetcher=_tenant_fetcher(), client=client
+    )
+    return AsyncAdmsClient(http), calls
+
+
+def _key_calls(calls: list[tuple[str, str]], method: str, prefix: str) -> list[str]:
+    return [url for m, url in calls if m == method and url.startswith(prefix)]
+
+
+_STRING_KEY_PARAMS = [
+    pytest.param(fn, method, prefix, key, encoded, id=f"{label}-{key!r}")
+    for label, fn, method, prefix in _STRING_KEY_OPS
+    for key, encoded in _TENANT_KEY_CASES + [("INVOICE", "INVOICE"), ("1.0", "1.0")]
+]
+
+
+class TestStringEntityKeyEncoding:
+    @pytest.mark.parametrize("fn,method,prefix,key,encoded", _STRING_KEY_PARAMS)
+    def test_sync_url(self, fn, method, prefix, key, encoded):
+        client, adapter = _sync_string_key_client()
+        fn(client, key)
+        assert _key_calls(adapter.calls, method, prefix) == [prefix + encoded + "')"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("fn,method,prefix,key,encoded", _STRING_KEY_PARAMS)
+    async def test_async_url(self, fn, method, prefix, key, encoded):
+        client, calls = _async_string_key_client()
+        await fn(client, key)
+        assert _key_calls(calls, method, prefix) == [prefix + encoded + "')"]
+
+    @pytest.mark.parametrize("label,fn,method,prefix", _STRING_KEY_OPS)
+    def test_empty_key_rejected_before_request(self, label, fn, method, prefix):
+        client, adapter = _sync_string_key_client()
+        with pytest.raises(ValueError):
+            fn(client, "")
+        assert _key_calls(adapter.calls, method, prefix) == []

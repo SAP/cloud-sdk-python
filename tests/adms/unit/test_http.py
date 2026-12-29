@@ -12,12 +12,14 @@ from sap_cloud_sdk.adms._http import (
     AdmsHttp,
     AsyncAdmsHttp,
     build_allowed_domain_key_path,
+    build_application_tenant_key_path,
     build_business_object_node_type_key_path,
     build_doctype_botype_map_key_path,
     build_document_type_key_path,
     build_job_status_key_path,
     build_relation_key_path,
     quote_odata_guid_key,
+    quote_odata_string_key_segment,
     quote_odata_string_key,
 )
 from sap_cloud_sdk.adms.config import AdmsConfig
@@ -521,9 +523,10 @@ class TestEntityKeyPathBuilders:
         assert out == "DocumentType(DocumentTypeID='INVOICE')"
 
     def test_document_type_key_escapes_single_quote(self):
-        # OData V4 §5.1.1.6.2: single quotes inside string literals must be doubled.
+        # OData V4 §5.1.1.6.2: single quotes are doubled, then percent-encoded
+        # so the value stays inside one path segment.
         out = build_document_type_key_path("O'Brien")
-        assert out == "DocumentType(DocumentTypeID='O''Brien')"
+        assert out == "DocumentType(DocumentTypeID='O%27%27Brien')"
 
     def test_business_object_node_type_key(self):
         out = build_business_object_node_type_key_path("PurchaseOrder")
@@ -546,3 +549,34 @@ class TestEntityKeyPathBuilders:
     def test_job_status_key(self):
         out = build_job_status_key_path("JOB-001")
         assert out == "JobStatus(JobID='JOB-001')"
+
+
+class TestQuoteOdataStringKeySegment:
+    def test_plain_value(self):
+        assert quote_odata_string_key_segment("tenant-1") == "'tenant-1'"
+
+    def test_quote_is_doubled_then_encoded(self):
+        assert quote_odata_string_key_segment("O'Brien") == "'O%27%27Brien'"
+
+    def test_percent_is_encoded(self):
+        assert quote_odata_string_key_segment("a%2Fb") == "'a%252Fb'"
+
+    @pytest.mark.parametrize("ch", ["/", ")", "(", "?", "#", "'", " "])
+    def test_reserved_characters_are_encoded(self, ch):
+        inner = quote_odata_string_key_segment(f"a{ch}b")[1:-1]
+        assert ch not in inner
+
+    @pytest.mark.parametrize("bad", ["", "a\x00b", "a\x1fb", "a\x7fb"])
+    def test_invalid_values_raise(self, bad):
+        with pytest.raises(ValueError):
+            quote_odata_string_key_segment(bad)
+
+    def test_non_string_raises(self):
+        with pytest.raises(ValueError):
+            quote_odata_string_key_segment(None)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+
+    def test_application_tenant_key_path(self):
+        assert (
+            build_application_tenant_key_path("tenant-1")
+            == "ApplicationTenant(ApplicationTenantID='tenant-1')"
+        )

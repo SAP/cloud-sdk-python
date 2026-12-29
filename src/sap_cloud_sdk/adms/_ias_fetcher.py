@@ -14,7 +14,10 @@ Token caching:
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
+import threading
 from typing import Callable, Optional
 
 import requests
@@ -35,8 +38,10 @@ _EXPIRY_BUFFER_SECONDS = 60
 # Fallback TTL when the server omits ``expires_in``.
 _DEFAULT_EXPIRES_IN = 3600
 
-# Default cache key for the client_credentials token.
-_CC_CACHE_KEY = "cc"
+# Prefix of the client_credentials cache key.  The full key is derived per
+# binding (see :func:`_cc_cache_key`), so clients with different bindings never
+# share an entry when they are given the same :class:`TokenCache`.
+_CC_CACHE_KEY_PREFIX = "adms:cc"
 
 # HTTP timeout (seconds) for IAS token endpoint requests.
 _TOKEN_REQUEST_TIMEOUT_SECONDS = 10
@@ -91,6 +96,11 @@ class IasTokenFetcher:
             self._config = config  # type: ignore[assignment]
         self._session = session or requests.Session()
         self._cache: TokenCache = cache or InMemoryTokenCache()
+        # Guards the credential fields, the cache key and ``_generation``.
+        self._lock = threading.Lock()
+        # Incremented on every credential rotation.  A token request that
+        # started under an older generation is not written to the cache.
+        self._generation = 0
         self._apply_config()
 
     def _apply_config(self) -> None:
@@ -100,14 +110,24 @@ class IasTokenFetcher:
         self._client_secret = self._config.client_secret
         self._token_url = self._ias_url + "/oauth2/token"
         self._resource: Optional[str] = self._config.resource
+        self._cc_cache_key = _cc_cache_key(
+            self._ias_url, self._client_id, self._resource
+        )
 
     def _refresh_if_rotated(self) -> None:
-        """Proactively refresh credentials and clear the token cache if the binding changed."""
+        """Reload credentials if the binding changed and drop the old cached token."""
         has_changed = getattr(self._config_factory, "has_changed", None)
-        if callable(has_changed) and has_changed():
-            self._config = self._config_factory()
+        if not (callable(has_changed) and has_changed()):
+            return
+        new_config = self._config_factory()
+        with self._lock:
+            old_key = self._cc_cache_key
+            self._config = new_config
             self._apply_config()
-            self._cache = InMemoryTokenCache()
+            self._generation += 1
+        # Keep the configured cache (it may be shared or external); only drop
+        # the entry written under the previous credentials.
+        self._cache.delete(old_key)
 
     # ------------------------------------------------------------------
     # Public API
@@ -127,20 +147,29 @@ class IasTokenFetcher:
                 response is missing ``access_token``.
         """
         self._refresh_if_rotated()
-        cached = self._cache.get(_CC_CACHE_KEY)
+        with self._lock:
+            cache_key = self._cc_cache_key
+            generation = self._generation
+            token_url = self._token_url
+            payload = {
+                "grant_type": _GRANT_CLIENT_CREDENTIALS,
+                "client_id": self._client_id,
+                "client_secret": self._client_secret,
+                "token_format": "jwt",
+            }
+            if self._resource:
+                payload["resource"] = self._resource
+
+        cached = self._cache.get(cache_key)
         if cached:
             return cached
 
-        payload = {
-            "grant_type": _GRANT_CLIENT_CREDENTIALS,
-            "client_id": self._client_id,
-            "client_secret": self._client_secret,
-            "token_format": "jwt",
-        }
-        if self._resource:
-            payload["resource"] = self._resource
-        access_token, ttl = self._fetch(payload)
-        self._cache.set(_CC_CACHE_KEY, access_token, ttl)
+        access_token, ttl = self._fetch(token_url, payload)
+        with self._lock:
+            # Skip the write if the credentials rotated while the request was
+            # in flight, so a token from the old binding is never cached.
+            if self._generation == generation:
+                self._cache.set(cache_key, access_token, ttl)
         return access_token
 
     def exchange_token(self, user_jwt: str) -> str:
@@ -157,20 +186,22 @@ class IasTokenFetcher:
         Raises:
             AuthError: If the token exchange fails.
         """
-        payload = {
-            "grant_type": _GRANT_JWT_BEARER,
-            "assertion": user_jwt,
-            "client_id": self._client_id,
-            "client_secret": self._client_secret,
-        }
-        access_token, _ = self._fetch(payload)
+        with self._lock:
+            token_url = self._token_url
+            payload = {
+                "grant_type": _GRANT_JWT_BEARER,
+                "assertion": user_jwt,
+                "client_id": self._client_id,
+                "client_secret": self._client_secret,
+            }
+        access_token, _ = self._fetch(token_url, payload)
         return access_token
 
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
 
-    def _fetch(self, payload: dict) -> tuple[str, int]:
+    def _fetch(self, token_url: str, payload: dict) -> tuple[str, int]:
         """POST to the IAS token endpoint.
 
         Returns:
@@ -178,7 +209,7 @@ class IasTokenFetcher:
         """
         try:
             resp = self._session.post(
-                self._token_url,
+                token_url,
                 data=payload,
                 timeout=_TOKEN_REQUEST_TIMEOUT_SECONDS,
             )
@@ -209,3 +240,16 @@ class IasTokenFetcher:
             ) from exc
         ttl = max(expires_in - _EXPIRY_BUFFER_SECONDS, 0)
         return access_token, ttl
+
+
+def _cc_cache_key(ias_url: str, client_id: str, resource: Optional[str]) -> str:
+    """Return the client_credentials cache key for one IAS binding.
+
+    The key is a SHA-256 digest of the binding identity (IAS URL, client ID,
+    resource).  JSON encoding keeps the fields unambiguous, and hashing keeps
+    raw identifiers out of external cache backends.  The client secret is not
+    part of the key.
+    """
+    identity = json.dumps([ias_url, client_id, resource or ""])
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+    return f"{_CC_CACHE_KEY_PREFIX}:{digest}"

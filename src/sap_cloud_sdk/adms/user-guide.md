@@ -106,6 +106,11 @@ class MySharedCache(TokenCache):
 client = create_client(token_cache=MySharedCache())
 ```
 
+One `TokenCache` can back several clients. Each IAS binding (IAS URL, client ID
+and resource) uses its own cache key, so clients with different bindings never
+read each other's tokens. The key is a hash and does not contain the client
+secret. When a binding rotates, only that binding's entry is removed.
+
 ## Async Client
 
 ```python

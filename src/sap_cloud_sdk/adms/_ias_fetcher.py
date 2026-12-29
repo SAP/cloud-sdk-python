@@ -115,7 +115,7 @@ class IasTokenFetcher:
         )
 
     def _refresh_if_rotated(self) -> None:
-        """Proactively refresh credentials and clear the token cache if the binding changed."""
+        """Reload credentials if the binding changed and drop the old cached token."""
         has_changed = getattr(self._config_factory, "has_changed", None)
         if not (callable(has_changed) and has_changed()):
             return

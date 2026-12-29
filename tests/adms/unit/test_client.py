@@ -10,6 +10,7 @@ import pytest
 
 from sap_cloud_sdk.adms import create_client
 from sap_cloud_sdk.adms._ias_fetcher import IasTokenFetcher
+from sap_cloud_sdk.adms._token_cache import InMemoryTokenCache
 from sap_cloud_sdk.adms._http import AdmsHttp, AsyncAdmsHttp
 from sap_cloud_sdk.adms._query_options import (
     ConfigQueryOptions,
@@ -183,7 +184,11 @@ class TestCreateClientFactory:
     def test_runtime_error_from_secret_resolver_becomes_config_error(self):
         """RuntimeError from ConfigFactory (missing secrets) must be wrapped as
         ConfigError so callers only need to handle one exception type."""
-        factory = MagicMock(side_effect=RuntimeError("env var not found: CLOUD_SDK_CFG_ADMS_DEFAULT_CLIENTID"))
+        factory = MagicMock(
+            side_effect=RuntimeError(
+                "env var not found: CLOUD_SDK_CFG_ADMS_DEFAULT_CLIENTID"
+            )
+        )
         with patch(
             "sap_cloud_sdk.adms.client._make_config_factory",
             return_value=factory,
@@ -1756,3 +1761,78 @@ class TestJobPollingWorkflow:
 
         assert output.job_status == JobStatus.COMPLETED
         assert http.get.call_count == 3
+
+
+# ── Shared token cache across clients ──────────────────────────────────────────
+
+
+def _binding(client_id: str) -> AdmsConfig:
+    return AdmsConfig(
+        service_url="https://adm.example.com",
+        ias_url="https://ias.example.com",
+        client_id=client_id,
+        client_secret="csecret",
+    )
+
+
+def _stub_token_endpoint(fetcher: IasTokenFetcher, token: str) -> MagicMock:
+    resp = MagicMock()
+    resp.ok = True
+    resp.json.return_value = {"access_token": token, "expires_in": 3600}
+    post = MagicMock(return_value=resp)
+    fetcher._session.post = post  # type: ignore[method-assign]
+    return post
+
+
+class TestSharedTokenCacheAcrossClients:
+    def test_sync_clients_with_different_bindings(self):
+        shared = InMemoryTokenCache()
+        a = create_client(config=_binding("client-a"), token_cache=shared)
+        b = create_client(config=_binding("client-b"), token_cache=shared)
+        post_a = _stub_token_endpoint(a._http._token_fetcher, "token-a")
+        post_b = _stub_token_endpoint(b._http._token_fetcher, "token-b")
+
+        assert a._http._bearer_token() == "token-a"
+        assert b._http._bearer_token() == "token-b"
+        post_a.assert_called_once()
+        post_b.assert_called_once()
+
+    def test_sync_clients_with_same_binding_share_token(self):
+        shared = InMemoryTokenCache()
+        a = create_client(config=_binding("client-a"), token_cache=shared)
+        b = create_client(config=_binding("client-a"), token_cache=shared)
+        _stub_token_endpoint(a._http._token_fetcher, "token-a")
+        post_b = _stub_token_endpoint(b._http._token_fetcher, "unused")
+
+        assert a._http._bearer_token() == "token-a"
+        assert b._http._bearer_token() == "token-a"
+        post_b.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_async_clients_with_different_bindings(self):
+        shared = InMemoryTokenCache()
+        a = create_async_client(config=_binding("client-a"), token_cache=shared)
+        b = create_async_client(config=_binding("client-b"), token_cache=shared)
+        post_a = _stub_token_endpoint(a._http._token_fetcher, "token-a")
+        post_b = _stub_token_endpoint(b._http._token_fetcher, "token-b")
+
+        assert await a._http._bearer_token() == "token-a"
+        assert await b._http._bearer_token() == "token-b"
+        post_a.assert_called_once()
+        post_b.assert_called_once()
+        await a._http.aclose()
+        await b._http.aclose()
+
+    @pytest.mark.asyncio
+    async def test_async_clients_with_same_binding_share_token(self):
+        shared = InMemoryTokenCache()
+        a = create_async_client(config=_binding("client-a"), token_cache=shared)
+        b = create_async_client(config=_binding("client-a"), token_cache=shared)
+        _stub_token_endpoint(a._http._token_fetcher, "token-a")
+        post_b = _stub_token_endpoint(b._http._token_fetcher, "unused")
+
+        assert await a._http._bearer_token() == "token-a"
+        assert await b._http._bearer_token() == "token-a"
+        post_b.assert_not_called()
+        await a._http.aclose()
+        await b._http.aclose()

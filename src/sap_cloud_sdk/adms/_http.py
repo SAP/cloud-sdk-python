@@ -18,6 +18,7 @@ import asyncio
 import threading
 import uuid
 from typing import Any
+from urllib.parse import quote as _url_quote
 
 import httpx
 import requests
@@ -157,6 +158,35 @@ def build_doctype_botype_map_key_path(map_id: str) -> str:
 def build_job_status_key_path(job_id: str) -> str:
     """Return ``JobStatus(JobID=<string>)`` (Edm.String key)."""
     return f"JobStatus(JobID={quote_odata_string_key(job_id)})"
+
+
+def quote_odata_string_key_segment(value: str) -> str:
+    """Serialise an ``Edm.String`` key so it stays inside one URL path segment.
+
+    Single quotes are doubled first (OData V4 string literal rule), then the
+    value is percent-encoded with no safe characters, so ``/``, ``?``, ``#``,
+    ``%`` and ``'`` cannot change the request target.  The server decodes the
+    segment back to the doubled-quote literal before parsing the key.
+
+    Raises:
+        ValueError: If *value* is empty or contains control characters.
+    """
+    if not isinstance(value, str) or not value:
+        raise ValueError("OData Edm.String key must be a non-empty string")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+        raise ValueError("OData Edm.String key must not contain control characters")
+    return "'" + _url_quote(value.replace("'", "''"), safe="") + "'"
+
+
+def build_application_tenant_key_path(application_tenant_id: str) -> str:
+    """Return ``ApplicationTenant(ApplicationTenantID=<string>)``.
+
+    ``ApplicationTenantID`` is ``Edm.String`` (``String(36)`` in the ADM model).
+    """
+    return (
+        "ApplicationTenant(ApplicationTenantID="
+        f"{quote_odata_string_key_segment(application_tenant_id)})"
+    )
 
 
 # ---------------------------------------------------------------------------

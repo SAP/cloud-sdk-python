@@ -6,6 +6,8 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
+import requests
+import requests.adapters
 import pytest
 
 from sap_cloud_sdk.adms import create_client
@@ -1761,6 +1763,143 @@ class TestJobPollingWorkflow:
 
         assert output.job_status == JobStatus.COMPLETED
         assert http.get.call_count == 3
+
+
+# ── ApplicationTenant key encoding (real transports) ───────────────────────────
+
+_TENANT_SERVICE_ROOT = "https://adm.example.com/odata/v4/ConfigurationService/"
+_TENANT_KEY_PREFIX = _TENANT_SERVICE_ROOT + "ApplicationTenant(ApplicationTenantID='"
+
+_TENANT_KEY_CASES = [
+    ("O'Brien", "O%27%27Brien"),
+    ("a)b", "a%29b"),
+    ("x')/AllowedDomain('y", "x%27%27%29%2FAllowedDomain%28%27%27y"),
+    ("../AllowedDomain", "..%2FAllowedDomain"),
+    ("t?a=b", "t%3Fa%3Db"),
+    ("t#x", "t%23x"),
+    ("t%2F", "t%252F"),
+]
+
+
+def _tenant_config() -> AdmsConfig:
+    return AdmsConfig(
+        service_url="https://adm.example.com",
+        ias_url="https://ias.example.com",
+        client_id="cid",
+        client_secret="csecret",
+    )
+
+
+def _tenant_fetcher() -> MagicMock:
+    fetcher = MagicMock(spec=IasTokenFetcher)
+    fetcher.get_token.return_value = "tok"
+    return fetcher
+
+
+class _CapturingAdapter(requests.adapters.BaseAdapter):
+    """requests adapter that records the final prepared URL of every request."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[tuple[str, str]] = []
+
+    def send(self, request, **kwargs):  # type: ignore[override]
+        self.calls.append((request.method, request.url))
+        resp = requests.Response()
+        resp.status_code = 204 if request.method == "DELETE" else 200
+        resp.headers["X-CSRF-Token"] = "csrf"
+        resp.headers["Content-Type"] = "application/json"
+        resp._content = b"{}"
+        resp.url = request.url
+        resp.request = request
+        return resp
+
+    def close(self) -> None:
+        pass
+
+
+def _sync_tenant_api() -> tuple[_ConfigurationApi, _CapturingAdapter]:
+    adapter = _CapturingAdapter()
+    session = requests.Session()
+    session.mount("https://", adapter)
+    http = AdmsHttp(
+        config=_tenant_config(), token_fetcher=_tenant_fetcher(), session=session
+    )
+    return _ConfigurationApi(http), adapter
+
+
+def _async_tenant_api() -> tuple[_AsyncConfigurationApi, list[tuple[str, str]]]:
+    calls: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, str(request.url)))
+        status = 204 if request.method == "DELETE" else 200
+        return httpx.Response(
+            status, json={} if status == 200 else None, headers={"X-CSRF-Token": "csrf"}
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    http = AsyncAdmsHttp(
+        config=_tenant_config(), token_fetcher=_tenant_fetcher(), client=client
+    )
+    return _AsyncConfigurationApi(http), calls
+
+
+def _entity_calls(calls: list[tuple[str, str]], method: str) -> list[str]:
+    return [url for m, url in calls if m == method and "ApplicationTenant" in url]
+
+
+class TestApplicationTenantKeyEncoding:
+    @pytest.mark.parametrize("tenant_id,encoded", _TENANT_KEY_CASES)
+    def test_sync_get_url(self, tenant_id, encoded):
+        api, adapter = _sync_tenant_api()
+        api.get_application_tenant(tenant_id)
+        assert _entity_calls(adapter.calls, "GET") == [
+            _TENANT_KEY_PREFIX + encoded + "')"
+        ]
+
+    @pytest.mark.parametrize("tenant_id,encoded", _TENANT_KEY_CASES)
+    def test_sync_delete_url(self, tenant_id, encoded):
+        api, adapter = _sync_tenant_api()
+        api.delete_application_tenant(tenant_id)
+        assert _entity_calls(adapter.calls, "DELETE") == [
+            _TENANT_KEY_PREFIX + encoded + "')"
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tenant_id,encoded", _TENANT_KEY_CASES)
+    async def test_async_get_url(self, tenant_id, encoded):
+        api, calls = _async_tenant_api()
+        await api.get_application_tenant(tenant_id)
+        assert _entity_calls(calls, "GET") == [_TENANT_KEY_PREFIX + encoded + "')"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tenant_id,encoded", _TENANT_KEY_CASES)
+    async def test_async_delete_url(self, tenant_id, encoded):
+        api, calls = _async_tenant_api()
+        await api.delete_application_tenant(tenant_id)
+        assert _entity_calls(calls, "DELETE") == [_TENANT_KEY_PREFIX + encoded + "')"]
+
+    def test_plain_id_url_unchanged(self):
+        api, adapter = _sync_tenant_api()
+        api.get_application_tenant("tenant-123")
+        assert _entity_calls(adapter.calls, "GET") == [
+            _TENANT_KEY_PREFIX + "tenant-123')"
+        ]
+
+    @pytest.mark.parametrize("bad", ["", "a\x00b", "a\nb"])
+    def test_invalid_id_rejected_before_request(self, bad):
+        api, adapter = _sync_tenant_api()
+        with pytest.raises(ValueError):
+            api.delete_application_tenant(bad)
+        assert adapter.calls == []
+
+    @pytest.mark.asyncio
+    async def test_async_invalid_id_rejected_before_request(self):
+        api, calls = _async_tenant_api()
+        with pytest.raises(ValueError):
+            await api.get_application_tenant("")
+        assert calls == []
 
 
 # ── Shared token cache across clients ──────────────────────────────────────────

@@ -327,6 +327,7 @@ class AgentMemoryClient:
         filters: Optional[list[FilterDefinition]] = None,
         limit: int = 50,
         offset: int = 0,
+        order_by: Optional[str] = None,
     ) -> list[Memory]:
         """List memories, optionally filtered by agent and/or invoker.
 
@@ -340,19 +341,25 @@ class AgentMemoryClient:
                 key-value structured search is not supported.
             limit: Maximum number of memories to return. Default is ``50``.
             offset: Number of memories to skip (for pagination). Default is ``0``.
+            order_by: Optional OData ``$orderby`` expression controlling result
+                ordering (e.g. ``"createTimestamp desc"``). When omitted, the
+                returned order is unspecified.
 
         Returns:
             List of :class:`Memory` objects.
 
         Raises:
-            AgentMemoryValidationError: If ``limit`` < 1, ``offset`` < 0, a filter
-                clause is invalid, or tenant is missing for ``SUBSCRIBER``.
+            AgentMemoryValidationError: If ``limit`` < 1, ``offset`` < 0,
+                ``order_by`` is empty/whitespace, a filter clause is invalid,
+                or tenant is missing for ``SUBSCRIBER``.
             AgentMemoryHttpError: If the request fails.
         """
         if limit < 1:
             raise AgentMemoryValidationError("'limit' must be >= 1")
         if offset < 0:
             raise AgentMemoryValidationError("'offset' must be >= 0")
+        if order_by is not None and not order_by.strip():
+            raise AgentMemoryValidationError("'order_by' must be a non-empty string")
         if filters is not None:
             _validate_filter_clauses(filters, {"metadata", "content"})
         params = build_list_params(
@@ -363,6 +370,7 @@ class AgentMemoryClient:
             ),
             top=limit,
             skip=offset if offset else None,
+            order_by=order_by.strip() if order_by is not None else None,
         )
         response = self._request(
             HttpMethod.GET, MEMORIES, params=params, tenant_subdomain=self._tenant
@@ -554,6 +562,7 @@ class AgentMemoryClient:
         filters: Optional[list[FilterDefinition]] = None,
         limit: int = 50,
         offset: int = 0,
+        order_by: Optional[str] = None,
     ) -> list[Message]:
         """List messages, optionally filtered by agent, invoker, group, and role.
 
@@ -569,19 +578,25 @@ class AgentMemoryClient:
                 key-value structured search is not supported.
             limit: Maximum number of messages to return. Default is ``50``.
             offset: Number of messages to skip (for pagination). Default is ``0``.
+            order_by: Optional OData ``$orderby`` expression controlling result
+                ordering (e.g. ``"createTimestamp desc"``). When omitted, the
+                returned order is unspecified.
 
         Returns:
             List of :class:`Message` objects.
 
         Raises:
-            AgentMemoryValidationError: If ``limit`` < 1, ``offset`` < 0, a filter
-                clause is invalid, or tenant is missing for ``SUBSCRIBER``.
+            AgentMemoryValidationError: If ``limit`` < 1, ``offset`` < 0,
+                ``order_by`` is empty/whitespace, a filter clause is invalid,
+                or tenant is missing for ``SUBSCRIBER``.
             AgentMemoryHttpError: If the request fails.
         """
         if limit < 1:
             raise AgentMemoryValidationError("'limit' must be >= 1")
         if offset < 0:
             raise AgentMemoryValidationError("'offset' must be >= 0")
+        if order_by is not None and not order_by.strip():
+            raise AgentMemoryValidationError("'order_by' must be a non-empty string")
         if filters is not None:
             _validate_filter_clauses(filters, {"metadata", "content"})
         params = build_list_params(
@@ -594,6 +609,7 @@ class AgentMemoryClient:
             ),
             top=limit,
             skip=offset if offset else None,
+            order_by=order_by.strip() if order_by is not None else None,
         )
         response = self._request(
             HttpMethod.GET, MESSAGES, params=params, tenant_subdomain=self._tenant

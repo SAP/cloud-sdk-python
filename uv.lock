@@ -4492,7 +4492,7 @@ wheels = [
 
 [[package]]
 name = "sap-cloud-sdk"
-version = "0.69.1"
+version = "0.69.0"
 source = { editable = "." }
 dependencies = [
     { name = "cachetools" },

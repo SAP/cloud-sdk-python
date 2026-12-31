@@ -99,7 +99,7 @@ def _resolve_type(json_type: Any) -> tuple[type, bool]:
 def mcp_tool_to_langchain(
     mcp_tool: MCPTool,
     call_tool: Callable,
-    get_user_token: Callable[[], str],
+    get_user_token: Callable[[], str] | None = None,
     *,
     omit_none: bool = True,
     handle_tool_error: bool | str | Callable[[Exception], str] | None = None,
@@ -112,7 +112,8 @@ def mcp_tool_to_langchain(
     Args:
         mcp_tool: MCPTool object from list_mcp_tools().
         call_tool: Callable to invoke the MCP tool (e.g., agw_client.call_mcp_tool).
-        get_user_token: Callable that returns the user's JWT token.
+        get_user_token: Optional callable that returns the user's JWT token for
+            principal propagation. If None, tools are invoked with system auth.
         omit_none: If True (default), optional parameters with a None value are not
             forwarded to call_tool. Set to False to forward None values explicitly.
         handle_tool_error: Opt-in LangChain error handling. When set, tool-call failures

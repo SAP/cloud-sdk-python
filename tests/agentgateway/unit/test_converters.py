@@ -1047,3 +1047,19 @@ class TestHandleToolError:
         # Translation still happens (ToolException raised), but flag False -> re-raised.
         with pytest.raises(ToolException):
             await lc.ainvoke({})
+
+
+class TestMcpToolToLangchainOptionalUserToken:
+    """Tests that get_user_token is optional (system auth fallback)."""
+
+    @pytest.mark.asyncio
+    async def test_without_get_user_token_forwards_none(self):
+        """When get_user_token is omitted, call_tool receives user_token=None."""
+        call_tool = AsyncMock(return_value="ok")
+        lc_tool = mcp_tool_to_langchain(_make_tool(), call_tool)
+
+        result = await lc_tool.arun({"eventid": "E1"})
+
+        assert result == "ok"
+        assert call_tool.call_args.kwargs["user_token"] is None
+        assert call_tool.call_args.kwargs["eventid"] == "E1"

@@ -22,7 +22,7 @@ jobs:
 
     steps:
       - name: Checkout branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.inputs.branch }}
           fetch-depth: 0
@@ -176,7 +176,7 @@ jobs:
           client-id: ${{ vars.CLOUD_SDK_BOT_CLIENT_ID }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v3
+        uses: astral-sh/setup-uv@v7
 
       - name: Bump version and open auto-merge PR
         env:

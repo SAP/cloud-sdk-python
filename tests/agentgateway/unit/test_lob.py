@@ -1501,6 +1501,48 @@ class TestCallMcpToolLob:
                 )
 
     @pytest.mark.asyncio
+    async def test_tool_error_exposes_http_status_code(self):
+        tool = MCPTool(
+            name="test-tool",
+            server_name="test-server",
+            description="Test tool",
+            input_schema={},
+            url="https://example.com/mcp",
+        )
+        mock_result = MagicMock()
+        mock_content = MagicMock()
+        mock_content.text = (
+            "MCP Builder destination request failed. Status code: 500. "
+            'Response: {"value":{"message":"Workflow execution failed"}}'
+        )
+        mock_result.content = [mock_content]
+        mock_result.is_error = True
+
+        with (
+            patch("sap_cloud_sdk.agentgateway._lob.httpx.AsyncClient") as mock_http,
+            patch(
+                "sap_cloud_sdk.agentgateway._lob.streamable_http_client"
+            ) as mock_stream,
+            patch("sap_cloud_sdk.agentgateway._lob.ClientSession") as mock_session,
+        ):
+            mock_http.return_value.__aenter__.return_value = AsyncMock()
+            mock_stream.return_value.__aenter__.return_value = (
+                AsyncMock(),
+                AsyncMock(),
+                None,
+            )
+            mock_session_instance = AsyncMock()
+            mock_session_instance.initialize = AsyncMock()
+            mock_session_instance.call_tool = AsyncMock(return_value=mock_result)
+            mock_session.return_value.__aenter__.return_value = mock_session_instance
+
+            with pytest.raises(AgentGatewayServerError) as exc_info:
+                await call_mcp_tool_lob(
+                    tool, "user-auth-token", 60.0, "https://example.com"
+                )
+            assert exc_info.value.status_code == 500
+
+    @pytest.mark.asyncio
     async def test_maps_isError_attributeerror_to_server_error(self):
         """A bare ``AttributeError: 'NoneType' ... has no attribute 'isError'`` raised
         *inside* mcp's call_tool (when it dereferences a None result) is translated into

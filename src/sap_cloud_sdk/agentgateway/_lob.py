@@ -40,6 +40,7 @@ from sap_cloud_sdk.agentgateway._compat import (
     find_mcp_error,
     mcp_input_schema,
     mcp_is_error,
+    mcp_tool_error_status_code,
     mcp_output_schema,
     mcp_server_name,
 )
@@ -645,7 +646,8 @@ async def call_mcp_tool_lob(
                         text,
                     )
                     raise AgentGatewayServerError(
-                        f"Tool '{tool.name}' returned an error: {text}"
+                        f"Tool '{tool.name}' returned an error: {text}",
+                        status_code=mcp_tool_error_status_code(text),
                     )
 
                 if not result.content:

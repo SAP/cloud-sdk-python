@@ -34,14 +34,15 @@ class DataAnonymizationClient:
             create_client, AnonymizeRequest, PseudonymizeRequest,
         )
 
-        client = create_client()
+        with create_client() as client:
+            result = client.anonymize(
+                AnonymizeRequest(text="John Doe, john@example.com")
+            )
+            assert result.result is not None
 
-        result = client.anonymize(AnonymizeRequest(text="John Doe, john@example.com"))
-        assert result.result is not None
-
-        pseudo = client.pseudonymize(PseudonymizeRequest(text="John Doe"))
-        assert pseudo.result is not None
-        assert len(pseudo.metadata) >= 0
+            pseudo = client.pseudonymize(PseudonymizeRequest(text="John Doe"))
+            assert pseudo.result is not None
+            assert len(pseudo.metadata) >= 0
     """
 
     def __init__(

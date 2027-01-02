@@ -1,6 +1,9 @@
 """Compatibility shims for reading MCP result objects across mcp 1.x and 2.x."""
 
+import re
 from typing import Any
+
+_STATUS_CODE_RE = re.compile(r"Status code:\s*(\d{3})\b")
 
 try:
     from mcp.shared.exceptions import McpError
@@ -71,6 +74,14 @@ def mcp_is_error(result: Any) -> bool:
     if flag is None:
         flag = getattr(result, "isError", None)
     return bool(flag)
+
+
+def mcp_tool_error_status_code(text: str) -> int | None:
+    """Return an HTTP status embedded in an MCP tool error payload, if present."""
+    match = _STATUS_CODE_RE.search(text or "")
+    if match is None:
+        return None
+    return int(match.group(1))
 
 
 def find_mcp_error(exc: BaseException) -> "McpError | None":

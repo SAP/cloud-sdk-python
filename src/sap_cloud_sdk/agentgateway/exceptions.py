@@ -35,9 +35,16 @@ class AgentGatewayServerError(AgentGatewaySDKError):
     Attributes:
         error_code: JSON-RPC error code, if available.
         server_message: The raw error message from the server.
+        status_code: HTTP status parsed from a tool error payload, if present.
     """
 
-    def __init__(self, message: str, error_code: int | None = None):
+    def __init__(
+        self,
+        message: str,
+        error_code: int | None = None,
+        status_code: int | None = None,
+    ):
         super().__init__(message)
         self.error_code = error_code
         self.server_message = message
+        self.status_code = status_code
